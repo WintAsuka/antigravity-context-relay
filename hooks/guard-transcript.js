@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeLanguage, readConfig } from "../lib/config.mjs";
+import { getGuardDenyMessage } from "../lib/i18n.mjs";
 
 export const MAX_DIRECT_TRANSCRIPT_LINES = 25;
 
@@ -63,14 +65,18 @@ export function isTranscriptTargetPath(rawPath) {
   return false;
 }
 
-function buildDenyReason(targetDesc) {
-  return (
-    `[auto-handoff guard] 禁止直接整文件或大段读取对话日志 (${targetDesc})，以免旧对话原始记录撑爆当前上下文。` +
-    `请改用内置 MCP 工具：先调用 \`handoff_search(conversationId, query)\` 检索关键词定位行号，再调用 \`handoff_slice(conversationId, startLine, endLine)\` 按可控范围切片读取。`
-  );
+function resolveGuardLang(options = {}) {
+  if (options && options.language) {
+    return normalizeLanguage(options.language);
+  }
+  try {
+    return normalizeLanguage(readConfig().language);
+  } catch {
+    return "en";
+  }
 }
 
-export function inspectToolCall(payload = {}) {
+export function inspectToolCall(payload = {}, options = {}) {
   const toolCall = payload.toolCall || {};
   const toolName = String(toolCall.name || "").trim();
   const args = toolCall.args || {};
@@ -101,7 +107,10 @@ export function inspectToolCall(payload = {}) {
 
     return {
       decision: "deny",
-      reason: buildDenyReason(path.basename(cleanString(rawPath)) || "transcript.jsonl"),
+      reason: getGuardDenyMessage(
+        path.basename(cleanString(rawPath)) || "transcript.jsonl",
+        resolveGuardLang(options)
+      ),
     };
   }
 
@@ -120,7 +129,10 @@ export function inspectToolCall(payload = {}) {
       }
       return {
         decision: "deny",
-        reason: buildDenyReason("shell command targeting transcript.jsonl"),
+        reason: getGuardDenyMessage(
+          "shell command targeting transcript.jsonl",
+          resolveGuardLang(options)
+        ),
       };
     }
   }

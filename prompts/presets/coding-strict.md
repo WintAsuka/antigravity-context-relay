@@ -1,41 +1,41 @@
-# 对话交接大总结（工程研发严密版）
+# Conversation Handoff Summary (Engineering & Debugging)
 
-> **总结原则（零幻觉代码交接）**：面向多文件编码、重构与排错场景；确保新接手模型拿到总结后的**第一要务是明确研发总目标、当前中断现场并直接接着继续推进开发/调试**，优先保留精确文件路径、行号、符号签名、命令与报错栈。若当前为续接会话，必须锚定继承初代研发目标与用户硬性编码规范。
+> **Summarization Principle (Zero-Hallucination Code Handoff)**: Tailored for multi-file coding, refactoring, and debugging. Ensure the incoming model's **first priority on arrival is unmistakable: align with the Engineering Root Goal, pinpoint the exact pause state, and immediately continue implementation/debugging**. Prioritize exact file paths, line numbers, symbol signatures, CLI commands, and error stacks, anchoring on the root engineering constraints across continuation chains.
 
-## 1. 研发目标与仓库现状
-- **原始研发目标**：核心功能/修复目标及当前所处阶段。
-- **工作区与环境基线**：工作目录、Git 分支/未提交改动概况、运行时/虚拟环境（Python/Node 等版本与路径）及权限边界。
+## 1. Engineering Goal & Repository Baseline
+- **Original Engineering Goal**: Core feature, fix, or architectural target and current milestone.
+- **Workspace & Runtime Baseline**: Working directory, Git branch/uncommitted changes, runtime/virtual environments (Node/Python versions and paths), and sandbox/permission boundaries.
 
-## 2. 用户硬约束与最后一次输入（完整转载）
-- **用户研发红线与流程约束**：例如禁止修改的目录、命名/代码规范、测试要求、子代理调用限制等。
-- **关键历史指令**：曾变更架构或验收标准的用户原话摘要。
-- **最后一次用户输入（完整转载）**：原样保留交接前最后一条用户需求原文（若夹带 >2000 字长日志，保留完整诉求头尾并标注通过 `handoff_search` 定位原文）。
+## 2. User Hard Constraints & Last Input (Verbatim)
+- **Coding Guardrails & Process Rules**: Protected paths, naming/style rules, test requirements, subagent rules, and commit policies.
+- **Key Prior Directives**: User quotes or decisions that altered architecture or acceptance criteria.
+- **Last User Input (Verbatim)**: Exact final user message preceding handoff (if >2,000 words of logs were attached, keep complete instructions head/tail and note `handoff_search` retrieval).
 
-## 3. 架构规划大纲与实现清单
-- `[x]` 已完成模块
-- `[-]` **当前编码/调试中断位置**
-- `[ ]` 待实现模块与验收项
+## 3. Architecture Plan & Implementation Checklist
+- `[x]` Completed modules
+- `[-]` **Current coding / debugging pause point**
+- `[ ]` Pending modules and acceptance checks
 
-## 4. 代码改动与接口契约明细
-- **已修改/新建文件**：逐个列出绝对路径、涉及函数/类名、精确行号、核心参数与数据结构变化。
-- **配置与依赖变更**：环境变量、配置文件键值、新增依赖包及实际部署/同步目标路径。
+## 4. Code Changes & Interface Contracts
+- **Modified / Created Files**: Absolute paths, touched functions/classes, line ranges, parameter/schema changes.
+- **Config & Dependency Changes**: Environment variables, config keys, new packages, and sync/install target paths.
 
-## 5. 验证状态、报错栈与已排除方案（Dead Ends）
-- **已运行命令与结果**：记录单测/构建/冒烟命令、通过率及关键输出（区分哪些是实测通过、哪些尚未验证）。
-- **未解决报错与坑点**：完整保留关键报错信息、触发条件。
-- **已排除方案（Dead Ends）**：明确写清尝试过但走不通或存在冲突的方案及原因，严禁新对话重试。
+## 5. Verification Status, Stack Traces & Dead Ends
+- **Executed Commands & Results**: Unit tests, builds, or checks actually run after the latest edit (distinguish verified passes from unverified steps).
+- **Open Errors & Gotchas**: Full error messages and reproduction conditions.
+- **Dead Ends**: Failed or rejected approaches and why they must not be retried.
 
-## 6. 参考源码、文档与外部链接
-- 列出参考过的现有模块路径、官方 API/SDK 文档链接或 GitHub 参考实现。
+## 6. Reference Sources & External Links
+- Referenced internal module paths, official API/SDK docs, or external repositories.
 
-## 7. 下一步立即动作与防爆回查指引
-- **紧接着的动作**：指出接下来优先读/改哪个文件的哪一段、跑哪条验证命令。
-- **回查指引**：严禁整文件读取旧 `transcript*.jsonl`；如需核对早期报错或需求细节，先用 `handoff_timeline` / `handoff_list_chain` / `handoff_search_chain` / `handoff_search(includeFull=true)` 定位再用 `handoff_slice` 切片（当前源码现状以工作区实读为准）。
+## 7. Immediate Next Steps & Safe Recall Guide
+- **Immediate Action**: Exact next file/section to read or edit and which verification command to run next.
+- **Recall Guide**: Never read full `transcript*.jsonl` files directly; use `handoff_timeline` / `handoff_list_chain` / `handoff_search_chain` / `handoff_search(includeFull=true)` and `handoff_slice` to inspect past errors or turns (read workspace files directly for live code state).
 
 <!-- EPISODE_DIGEST -->
-## 本代历程档案（仅归档入库，不注入下一代）
-> **写作说明（约 1,000–3,000 字）**：此区块由 `handoff.mjs` 自动拆存并附加客观行号骨架至 `digests/`，专门记录**这一代编码/排错自身经历了什么**：
-- **本代调试与演进轨迹**：本代依次排查了什么模块、得出了哪些根因结论。
-- **本代修改/新建文件与接口变化**：聚焦本代动手改过的代码与关键验证输出。
-- **本代踩坑与排除路径**：本代遇到过的报错栈、失败尝试与为什么放弃。
-- **本代用户关键拍板原话**：用户在本代对技术方案、约束或命名做的明确决定。
+## Episode Digest (Archived Only — Not Injected Into Next Generation)
+> **Authoring Guide (~1,000–3,000 words)**: Split out and enriched with an objective line skeleton into `digests/` by `handoff.mjs` to record **what happened during this coding/debugging generation**:
+- **Debugging & Investigation Trail**: Modules inspected and root causes discovered in this session.
+- **Files Touched & Contract Changes**: Code changes and observed test/build outputs from this session.
+- **Errors & Ruled-Out Paths**: Stack traces encountered, failed attempts, and why they were dropped.
+- **Key Engineering Sign-Offs**: Explicit user decisions on architecture, naming, or constraints in this session.

@@ -1,46 +1,46 @@
-# 对话交接大总结（通用全能版）
+# Conversation Handoff Summary (General Purpose)
 
-> **总结原则（多代锚定传承）**：不要吝啬有效信息；交接的根本目的，是让新接手的模型拿到总结后的**第一要务就是明确整体总目标并立即接着继续未完成的任务**。若当前对话本身是从上一代 `(续N-1)` 交接而来，撰写「原始目标」「用户硬性约束」与「规划大纲」时必须锚定继承初代根要求与已确立规范，禁止每代二次转述导致信息逐级缩水。
+> **Summarization Principle (Multi-Generation Anchoring)**: Do not skimp on high-signal context. The core purpose of this handoff is to let the incoming model **immediately understand the Original Root Goal and resume advancing the remaining tasks** on first read. When handing off from an earlier continuation session, anchor the Original Goal, User Hard Constraints, and Plan Outline directly to the root requirements so details never erode across generations.
 
-## 1. 原始目标与交接代次
-- **初代根目标**：用一句话说清用户最初启动这一系列对话的最终目的。
-- **当前阶段与代次**：说明当前处于整个任务的第几阶段 / 第几代续接（若已有交接链一并说明）。
+## 1. Original Goal & Generation Lineage
+- **Original Root Goal**: State in one crisp sentence the ultimate objective the user initiated this conversation chain to achieve.
+- **Current Stage & Generation**: Specify which phase of the overall work is underway and which generation of the continuation chain this is.
 
-## 2. 用户核心约束与关键原话
-- **用户硬性约束**（最高优先级，新对话不可违背）：逐条列出用户明确设定的禁止项、工具/子代理规范、工作流规则、语言与输出格式偏好。
-- **关键历史输入**：列出本轮及早期对话中曾改变任务方向、修正需求或定下关键标准的用户原话/核心指令。
-- **最后一次用户输入（完整转载）**：
-  - 原封不动逐字引用触发本次交接前的最后一条用户输入原文（用引用块或代码块完整保留）；
-  - 仅当该条消息夹带超过约 2,000 字的原始日志或整篇源码粘贴时，完整保留用户核心指令头尾，并对超长附件标注用 `handoff_search` / `handoff_slice` 定位取回。
+## 2. User Hard Constraints & Key Inputs
+- **Hard Constraints** (highest priority — must never be violated in the new session): List every explicit prohibition, tool/subagent rule, workflow requirement, language/formatting rule, and commit/safety boundary set by the user.
+- **Key Historical Inputs**: Summarize past user messages or pivots that changed direction, refined scope, or set acceptance criteria.
+- **Last User Input (Verbatim)**:
+  - Quote the exact final user message that preceded this handoff verbatim (inside a blockquote or fenced block).
+  - Only if that message embedded >2,000 words of raw logs or pasted files, keep the full instruction head/tail and point to `handoff_search` / `handoff_slice` for the raw payload.
 
-## 3. 规划大纲与任务进度
-- 使用状态清单列出当前明确规划路线，标注做到哪一步：
-  - `[x]` 已完成步骤
-  - `[-]` **当前进行中 / 中断停顿点**
-  - `[ ]` 尚未开始的后续步骤
+## 3. Plan Outline & Progress Checklist
+- List the active execution plan with status markers:
+  - `[x]` Completed steps
+  - `[-]` **In-progress / exact pause point**
+  - `[ ]` Remaining upcoming steps
 
-## 4. 已完成事项与精确产物落点
-- 逐项列出已完成的修改、创建、安装或验证操作，必须附上精确文件绝对路径、关键符号名、行号区间、配置键值及关键运行结果。
+## 4. Completed Work & Exact Artifacts
+- Itemize completed edits, creations, installations, and verifications with exact absolute file paths, symbol names, line ranges, config keys/values, and observed run outputs.
 
-## 5. 技术决策与已排除方案（Dead Ends）
-- **关键选型结论**：为什么选 A 不选 B（保留背景依据）。
-- **已排除方案与踩坑排雷**：明确写清尝试过但失败/被否决的思路、遇到的报错、权限/沙箱限制及最终解法，防止新对话重踩。
+## 5. Technical Decisions & Dead Ends
+- **Key Choices**: Why Option A was chosen over Option B (preserve the rationale).
+- **Dead Ends & Pitfalls**: Approaches tried and rejected, errors hit, sandbox/environment limits, and verified workarounds so the next session never repeats them.
 
-## 6. 参考文献、链接与外部依据
-- 集中收录已检索或查阅过的关键网页 URL、官方文档路径、相关源码/本地规范文档路径及核心结论摘录。
+## 6. References, Links & External Sources
+- Collect all inspected web URLs, official doc paths, local specs/source paths, and their key takeaways.
 
-## 7. 中断现场与下一步立即动作
-- **当前停顿状态**：写清此刻做到哪一步停下、有哪些尚未回复用户的子问题或未闭环报错。
-- **新对话醒来第一件事**：列出新对话启动后应紧接着执行的第一步精确动作（按优先级排序）。
+## 7. Pause Point & Immediate Next Actions
+- **Current Pause State**: Exactly where execution stopped, any unanswered user questions, or unclosed errors.
+- **First Action Upon Resuming**: Ordered concrete actions the incoming session should execute first.
 
-## 8. 原对话链与防爆回查指引
-- 原对话 ID（`conversation://<id>`）、旧 `transcript.jsonl` 路径与交接存档路径。
-- **提醒：严禁在新对话中使用整文件读取命令或直接读取旧 `transcript.jsonl` / `transcript_full.jsonl` 全文；若下文未涵盖早期原话、决策缘由或参数细节，请先按需调用 `handoff_timeline`、`handoff_list_chain`、`handoff_search_chain` / `handoff_search`（必要时 `includeFull: true`）定位后再 `handoff_slice` 分页切片（当前源码状态仍以读取工作区文件为准）。**
+## 8. Lineage & Safe Recall Instructions
+- Previous conversation ID (`conversation://<id>`), old `transcript.jsonl` path, and handoff summary archive path.
+- **Reminder: Never run full-file reads on old `transcript.jsonl` / `transcript_full.jsonl` files. If earlier verbatim quotes, rationale, or parameters are missing below, verify first using `handoff_timeline`, `handoff_list_chain`, `handoff_search_chain` / `handoff_search` (use `includeFull: true` if needed), and `handoff_slice` (always read live workspace files for current code state).**
 
 <!-- EPISODE_DIGEST -->
-## 本代历程档案（仅归档入库，不注入下一代）
-> **写作说明（约 1,000–3,000 字）**：此区块会由 `handoff.mjs` 自动拆出并附加客观时间线骨架存入 `~/.gemini/auto-handoff/digests/` 供后续跨代秒查，**不会占下一代首轮上下文**。请专注沉淀**这一代对话自己经历了什么**：
-- **本代阶段演进**：按先后顺序简述本代从开局到交接做了哪几件事、核心转折点在哪。
-- **本代关键用户原话与拍板**：用户在这一代提出的关键要求、纠偏或拍板结论。
-- **本代排查轨迹与踩坑复盘**：试错过程、报错现象、排除的路径与根因结论。
-- **本代文件与实验变更清单**：本代新增/修改的文件、验证命令及真实输出结果。
+## Episode Digest (Archived Only — Not Injected Into Next Generation)
+> **Authoring Guide (~1,000–3,000 words)**: `handoff.mjs` automatically splits this block out, appends an objective line-number skeleton, and archives it under `~/.gemini/auto-handoff/digests/` for fast cross-generation search **without consuming the next session's context**. Focus strictly on **what happened in this specific generation**:
+- **Phase Progression**: Chronological arc of what was tackled and key turning points in this session.
+- **User Decisions & Pivots in This Generation**: Verbatim/key user instructions and sign-offs given during this session.
+- **Investigation Trail & Dead Ends**: Debugging steps, error symptoms, ruled-out paths, and root causes found.
+- **Files & Verification Log**: Files created/modified and verification commands with observed results from this session.

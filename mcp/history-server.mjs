@@ -19,6 +19,7 @@ import {
   getHandoffTimeline,
   searchIndexedNodes,
 } from "../lib/history-index.mjs";
+import { getRuntimeLanguage } from "../lib/i18n.mjs";
 
 const CONVERSATION_LINK_RE =
   /conversation:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
@@ -163,6 +164,7 @@ function clampText(text, maxLen) {
 }
 
 export async function searchTranscript(args = {}) {
+  const lang = getRuntimeLanguage(args.language);
   const conversationId = String(args.conversationId || "").trim();
   const query = String(args.query || "");
   const isRegex = Boolean(args.isRegex);
@@ -195,6 +197,7 @@ export async function searchTranscript(args = {}) {
   if (!hasAnySource) {
     const emptyOut = {
       conversationId,
+      language: lang,
       query,
       isRegex,
       includeFull,
@@ -206,7 +209,7 @@ export async function searchTranscript(args = {}) {
       truncated: false,
       matches: [],
     };
-    emptyOut.compactText = formatCompactSearchText(emptyOut, maxChars);
+    emptyOut.compactText = formatCompactSearchText(emptyOut, maxChars, lang);
     return emptyOut;
   }
 
@@ -236,6 +239,7 @@ export async function searchTranscript(args = {}) {
 
   const out = {
     conversationId,
+    language: lang,
     query,
     isRegex,
     includeFull,
@@ -250,7 +254,7 @@ export async function searchTranscript(args = {}) {
     truncated: indexed.truncated,
     matches: indexed.matches,
   };
-  out.compactText = formatCompactSearchText(out, maxChars);
+  out.compactText = formatCompactSearchText(out, maxChars, lang);
   return out;
 }
 
@@ -314,6 +318,8 @@ function formatSliceRecord(
 }
 
 export async function sliceTranscript(args = {}) {
+  const lang = getRuntimeLanguage(args.language);
+  const isZh = lang === "zh";
   const conversationId = String(args.conversationId || "").trim();
   if (!conversationId) {
     throw new Error("conversationId is required");
@@ -351,6 +357,7 @@ export async function sliceTranscript(args = {}) {
   if (!resolved.chosenExists) {
     return {
       conversationId,
+      language: lang,
       transcriptPath: resolved.chosenPath,
       exists: false,
       startLine,
@@ -363,7 +370,9 @@ export async function sliceTranscript(args = {}) {
       nextStartLine: null,
       skippedToolLines: 0,
       text: "",
-      compactText: `未找到对话 ${conversationId} 的转录文件。`,
+      compactText: isZh
+        ? `未找到对话 ${conversationId} 的转录文件。`
+        : `No transcript file found for conversation ${conversationId}.`,
     };
   }
 
@@ -443,16 +452,29 @@ export async function sliceTranscript(args = {}) {
     ? `L${startLine}–L${lastIncludedLine}`
     : `L${startLine}`;
   const tailNote = hasMore && nextStartLine
-    ? `\n\n> 还有更多内容，下一页可传 \`startLine: ${nextStartLine}\`。`
+    ? isZh
+      ? `\n\n> 还有更多内容，下一页可传 \`startLine: ${nextStartLine}\`。`
+      : `\n\n> More lines available; pass \`startLine: ${nextStartLine}\` for the next page.`
+    : "";
+  const skippedNote = skippedToolLines
+    ? isZh
+      ? ` · 跳过 ${skippedToolLines} 条工具行`
+      : ` · skipped ${skippedToolLines} tool line(s)`
     : "";
   const compactText = [
-    `📄 **切片 ${rangeLabel}** (\`${conversationId.slice(0, 8)}\` · tools=${toolsMode}${skippedToolLines ? ` · 跳过 ${skippedToolLines} 条工具行` : ""})`,
+    isZh
+      ? `📄 **切片 ${rangeLabel}** (\`${conversationId.slice(0, 8)}\` · tools=${toolsMode}${skippedNote})`
+      : `📄 **Slice ${rangeLabel}** (\`${conversationId.slice(0, 8)}\` · tools=${toolsMode}${skippedNote})`,
     "",
-    text || "（指定范围内无匹配非空记录）",
+    text ||
+      (isZh
+        ? "（指定范围内无匹配非空记录）"
+        : "(No matching non-empty records in the specified range)"),
   ].join("\n") + tailNote;
 
   return {
     conversationId,
+    language: lang,
     transcriptPath: resolved.chosenPath,
     exists: true,
     startLine,
@@ -592,20 +614,41 @@ async function inspectConversationNode(cid, state, preferredAppDir) {
   };
 }
 
-function formatCompactChainText(chainData, maxChars = 5500) {
+function formatCompactChainText(chainData, maxChars = 5500, language = "") {
+  const lang = getRuntimeLanguage(language);
+  const isZh = lang === "zh";
+
   if (Array.isArray(chainData?.chains)) {
-    const lines = [`📚 **持久化交接链列表**（共 ${chainData.totalChains} 条链，${chainData.totalNodes} 个节点）`];
+    const lines = [
+      isZh
+        ? `📚 **持久化交接链列表**（共 ${chainData.totalChains} 条链，${chainData.totalNodes} 个节点）`
+        : `📚 **Persisted Handoff Chains** (${chainData.totalChains} chain(s), ${chainData.totalNodes} node(s))`,
+    ];
     if (chainData.chains.length === 0) {
-      lines.push("", "（暂无交接链记录）");
+      lines.push("", isZh ? "（暂无交接链记录）" : "(No handoff chains recorded yet)");
       return lines.join("\n");
     }
     for (const c of chainData.chains) {
-      lines.push(`\n### ${c.rootTitle || "未命名对话链"} (${c.length} 代 · root \`${String(c.rootId || "").slice(0, 8)}\`)`);
+      lines.push(
+        isZh
+          ? `\n### ${c.rootTitle || "未命名对话链"} (${c.length} 代 · root \`${String(c.rootId || "").slice(0, 8)}\`)`
+          : `\n### ${c.rootTitle || "Untitled Chain"} (${c.length} gen(s) · root \`${String(c.rootId || "").slice(0, 8)}\`)`
+      );
       for (const n of c.nodes || []) {
-        const flags = [n.digestExists ? "档案" : "", n.summaryExists ? "交接包" : ""].filter(Boolean).join("/");
-        const statStr = n.stats?.totalLines ? `${n.stats.totalLines}行` : "";
+        const flags = isZh
+          ? [n.digestExists ? "档案" : "", n.summaryExists ? "交接包" : ""].filter(Boolean).join("/")
+          : [n.digestExists ? "digest" : "", n.summaryExists ? "summary" : ""].filter(Boolean).join("/");
+        const statStr = n.stats?.totalLines
+          ? isZh
+            ? `${n.stats.totalLines}行`
+            : `${n.stats.totalLines} lines`
+          : "";
         const meta = [n.model || n.modelId, statStr, flags].filter(Boolean).join(" · ");
-        lines.push(`- [第${n.generation ?? n.index ?? 0}代] ${n.title || "未命名"} (\`${n.conversationId}\`)${meta ? ` — ${meta}` : ""}`);
+        const genLabel = isZh
+          ? `第${n.generation ?? n.index ?? 0}代`
+          : `Gen ${n.generation ?? n.index ?? 0}`;
+        const untitled = isZh ? "未命名" : "Untitled";
+        lines.push(`- [${genLabel}] ${n.title || untitled} (\`${n.conversationId}\`)${meta ? ` — ${meta}` : ""}`);
       }
       if (lines.join("\n").length > maxChars - 120) break;
     }
@@ -613,18 +656,33 @@ function formatCompactChainText(chainData, maxChars = 5500) {
   }
 
   const chain = chainData?.chain || [];
-  const lines = [`📚 **对话交接谱系**（共 ${chain.length} 代 · root \`${String(chainData?.rootId || "").slice(0, 8)}\`）`];
+  const lines = [
+    isZh
+      ? `📚 **对话交接谱系**（共 ${chain.length} 代 · root \`${String(chainData?.rootId || "").slice(0, 8)}\`）`
+      : `📚 **Handoff Chain Lineage** (${chain.length} generation(s) · root \`${String(chainData?.rootId || "").slice(0, 8)}\`)`,
+  ];
   for (const n of chain) {
-    const cur = n.isCurrent ? " **[当前]**" : "";
-    const flags = [n.digestExists ? "有档案" : "", n.summaryExists ? "有交接包" : ""].filter(Boolean).join("/");
-    const statStr = n.stats?.totalLines ? `${n.stats.totalLines}行/${n.stats.userTurnCount || 0}轮` : "";
+    const cur = n.isCurrent ? (isZh ? " **[当前]**" : " **[current]**") : "";
+    const flags = isZh
+      ? [n.digestExists ? "有档案" : "", n.summaryExists ? "有交接包" : ""].filter(Boolean).join("/")
+      : [n.digestExists ? "digest" : "", n.summaryExists ? "summary" : ""].filter(Boolean).join("/");
+    const statStr = n.stats?.totalLines
+      ? isZh
+        ? `${n.stats.totalLines}行/${n.stats.userTurnCount || 0}轮`
+        : `${n.stats.totalLines}L/${n.stats.userTurnCount || 0}T`
+      : "";
     const meta = [n.model || n.modelId, statStr, flags].filter(Boolean).join(" · ");
-    lines.push(`- [第${n.generation ?? n.index ?? 0}代]${cur} ${n.title || "未命名"} (\`${n.conversationId}\`)${meta ? ` — ${meta}` : ""}`);
+    const genLabel = isZh
+      ? `第${n.generation ?? n.index ?? 0}代`
+      : `Gen ${n.generation ?? n.index ?? 0}`;
+    const untitled = isZh ? "未命名" : "Untitled";
+    lines.push(`- [${genLabel}]${cur} ${n.title || untitled} (\`${n.conversationId}\`)${meta ? ` — ${meta}` : ""}`);
   }
   return lines.join("\n").slice(0, maxChars);
 }
 
 export async function listHandoffChain(args = {}) {
+  const lang = getRuntimeLanguage(args.language);
   const conversationId = String(args.conversationId || "").trim();
   const preferredAppDir = String(args.appDir || "").trim();
   const chainsPath = args.chainsPath || getChainsPath();
@@ -632,7 +690,7 @@ export async function listHandoffChain(args = {}) {
 
   let data;
   if (!conversationId) {
-    data = listAllChains({ preferredAppDir, chainsPath, statePath });
+    data = listAllChains({ preferredAppDir, chainsPath, statePath, language: lang });
   } else {
     if (!UUID_RE.test(conversationId)) {
       throw new Error(`Invalid conversationId UUID: ${conversationId}`);
@@ -644,11 +702,13 @@ export async function listHandoffChain(args = {}) {
   }
   return {
     ...data,
-    compactText: formatCompactChainText(data),
+    language: lang,
+    compactText: formatCompactChainText(data, 5500, lang),
   };
 }
 
 export async function timelineHandoff(args = {}) {
+  const lang = getRuntimeLanguage(args.language);
   const conversationId = String(args.conversationId || "").trim();
   const preferredAppDir = String(args.appDir || "").trim();
   const chainsPath = args.chainsPath || getChainsPath();
@@ -663,11 +723,12 @@ export async function timelineHandoff(args = {}) {
     : 5500;
 
   if (!conversationId) {
-    const allRes = listAllChains({ preferredAppDir, chainsPath, statePath });
-    const text = formatCompactChainText(allRes, maxChars);
+    const allRes = listAllChains({ preferredAppDir, chainsPath, statePath, language: lang });
+    const text = formatCompactChainText(allRes, maxChars, lang);
     return {
       scope: "all",
       mode: "chains",
+      language: lang,
       ...allRes,
       text,
       compactText: text,
@@ -699,14 +760,17 @@ export async function timelineHandoff(args = {}) {
     offset,
     limit,
     maxChars,
+    language: lang,
   });
   return {
     ...tl,
+    language: lang,
     compactText: tl.text,
   };
 }
 
 export async function searchHandoffChain(args = {}) {
+  const lang = getRuntimeLanguage(args.language);
   const conversationId = String(args.conversationId || "").trim();
   const query = String(args.query || "");
   const isRegex = Boolean(args.isRegex);
@@ -749,7 +813,7 @@ export async function searchHandoffChain(args = {}) {
       targetNodes = [buildSingleNodeMeta(conversationId, preferredAppDir, { chainsPath, statePath })];
     }
   } else {
-    const allRes = listAllChains({ preferredAppDir, chainsPath, statePath });
+    const allRes = listAllChains({ preferredAppDir, chainsPath, statePath, language: lang });
     targetNodes = allRes.chains.flatMap((c) => c.nodes);
   }
 
@@ -769,6 +833,7 @@ export async function searchHandoffChain(args = {}) {
 
   const out = {
     scope: conversationId && conversationId !== "*" ? conversationId : "all",
+    language: lang,
     searchScope: indexed.scope,
     order: indexed.order,
     engine: indexed.engine,
@@ -780,7 +845,7 @@ export async function searchHandoffChain(args = {}) {
     truncated: indexed.truncated,
     matches: indexed.matches,
   };
-  out.compactText = formatCompactSearchText(out, maxChars);
+  out.compactText = formatCompactSearchText(out, maxChars, lang);
   return out;
 }
 

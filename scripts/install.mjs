@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeLanguage } from "../lib/config.mjs";
+import { syncStaticLocaleFiles } from "../lib/i18n.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ROOT = path.resolve(__dirname, "..");
@@ -20,6 +22,7 @@ const COPY_FILES = [
 const COPY_DIRS = [
   "assets",
   "lib",
+  "locales",
   "hooks",
   "mcp",
   "rules",
@@ -62,6 +65,7 @@ export function installPlugin({
   force = false,
   dryRun = false,
   uninstall = false,
+  lang = "",
 }) {
   if (uninstall) {
     const existed = fs.existsSync(targetDir);
@@ -70,6 +74,23 @@ export function installPlugin({
     }
     return { action: "uninstall", targetDir, existed, dryRun };
   }
+
+  const explicitLang = String(lang || "").trim();
+  const configSrc = path.join(sourceRoot, "config.json");
+  const configDest = path.join(targetDir, "config.json");
+  let existingCfg = null;
+  if (fs.existsSync(configDest)) {
+    try {
+      existingCfg = JSON.parse(fs.readFileSync(configDest, "utf8"));
+    } catch {
+      existingCfg = null;
+    }
+  }
+  const effectiveLang = explicitLang
+    ? normalizeLanguage(explicitLang)
+    : existingCfg?.language
+      ? normalizeLanguage(existingCfg.language)
+      : "en";
 
   if (link) {
     if (!dryRun) {
@@ -80,7 +101,7 @@ export function installPlugin({
       const linkType = process.platform === "win32" ? "junction" : "dir";
       fs.symlinkSync(sourceRoot, targetDir, linkType);
     }
-    return { action: "link", sourceRoot, targetDir, dryRun };
+    return { action: "link", sourceRoot, targetDir, language: effectiveLang, dryRun };
   }
 
   const copied = [];
@@ -106,12 +127,25 @@ export function installPlugin({
     }
   }
 
-  // Preserve user config.json and prompts/custom.md unless --force
-  const configSrc = path.join(sourceRoot, "config.json");
-  const configDest = path.join(targetDir, "config.json");
+  // Preserve user config.json unless --force; update language when explicitly requested
   if (fs.existsSync(configSrc) && (force || !fs.existsSync(configDest))) {
-    if (!dryRun) fs.copyFileSync(configSrc, configDest);
+    if (!dryRun) {
+      let baseCfg = {};
+      try {
+        baseCfg = JSON.parse(fs.readFileSync(configSrc, "utf8"));
+      } catch {
+        baseCfg = {};
+      }
+      baseCfg.language = effectiveLang;
+      fs.writeFileSync(configDest, JSON.stringify(baseCfg, null, 2) + "\n", "utf8");
+    }
     copied.push("config.json");
+  } else if (explicitLang && fs.existsSync(configDest)) {
+    if (!dryRun) {
+      const updated = { ...(existingCfg || {}), language: effectiveLang };
+      fs.writeFileSync(configDest, JSON.stringify(updated, null, 2) + "\n", "utf8");
+    }
+    copied.push("config.json (language)");
   }
 
   const promptSrcDir = path.join(sourceRoot, "prompts");
@@ -133,7 +167,38 @@ export function installPlugin({
     copied.push("prompts/presets/");
   }
 
-  return { action: "copy", sourceRoot, targetDir, copied, dryRun };
+  const zhPromptsSrcDir = path.join(promptSrcDir, "zh");
+  const zhPromptsDestDir = path.join(promptDestDir, "zh");
+  if (fs.existsSync(zhPromptsSrcDir)) {
+    if (!dryRun) copyFilteredDir(zhPromptsSrcDir, zhPromptsDestDir);
+    copied.push("prompts/zh/");
+  }
+
+  if (!dryRun) {
+    syncStaticLocaleFiles(targetDir, effectiveLang);
+  }
+
+  return {
+    action: "copy",
+    sourceRoot,
+    targetDir,
+    language: effectiveLang,
+    copied,
+    dryRun,
+  };
+}
+
+function parseLangArg(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--lang" && i + 1 < argv.length) {
+      return argv[i + 1];
+    }
+    if (arg.startsWith("--lang=")) {
+      return arg.slice(7);
+    }
+  }
+  return "";
 }
 
 function main() {
@@ -145,6 +210,7 @@ Usage:
   node scripts/install.mjs [options]
 
 Options:
+  --lang <en|zh>    Set plugin language & materialize matching plugin.json / AGENTS.md / SKILL.md (default: en)
   --link            Symlink/Junction plugin directory to this repo (live dev sync)
   --force           Overwrite existing config.json when copying
   --workspace, -w   Install into ./.gemini/plugins/auto-handoff instead of global
@@ -161,6 +227,7 @@ Options:
     force: argv.includes("--force"),
     dryRun: argv.includes("--dry-run"),
     uninstall: argv.includes("--uninstall"),
+    lang: parseLangArg(argv),
   });
   console.log(JSON.stringify({ ok: true, ...res }, null, 2));
 }

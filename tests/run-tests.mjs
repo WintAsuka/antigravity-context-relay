@@ -15,6 +15,7 @@ import {
 } from "../lib/paths.mjs";
 import {
   DEFAULT_CONFIG,
+  normalizeLanguage,
   normalizeConfig,
   readConfig,
   writeConfig,
@@ -36,6 +37,10 @@ import {
   extractObjectiveSkeleton,
   buildEpisodeDigestDocument,
 } from "../lib/digest.mjs";
+import {
+  formatCompactSearchText,
+  getHandoffTimeline,
+} from "../lib/history-index.mjs";
 import {
   searchTranscript,
   sliceTranscript,
@@ -90,6 +95,7 @@ function runSubprocess(scriptPath, { args = [], stdin = "", env = {} } = {}) {
 }
 
 async function testConfigAndThresholds() {
+  assert.equal(DEFAULT_CONFIG.language, "en");
   assert.equal(DEFAULT_CONFIG.mode, "continue");
   assert.equal(DEFAULT_CONFIG.thresholdMode, "budget_ratio");
   assert.equal(DEFAULT_CONFIG.softBudgetRatio, 0.8);
@@ -97,11 +103,19 @@ async function testConfigAndThresholds() {
   assert.equal(DEFAULT_CONFIG.fixedSoftThresholdTokens, 160000);
   assert.equal(DEFAULT_CONFIG.fixedThresholdTokens, 200000);
 
+  assert.equal(normalizeLanguage(undefined), "en");
+  assert.equal(normalizeLanguage(""), "en");
+  assert.equal(normalizeLanguage("en-US"), "en");
+  assert.equal(normalizeLanguage("zh"), "zh");
+  assert.equal(normalizeLanguage("zh-CN"), "zh");
+  assert.equal(normalizeLanguage("fr"), "en");
+
   const tmpDir = makeTempDir("ah-cfg-");
   try {
     const cfgPath = path.join(tmpDir, "config.json");
     const saved = writeConfig(
       {
+        language: "zh",
         mode: "remind_only",
         softBudgetRatio: 0.72,
         budgetRatio: 0.85,
@@ -112,6 +126,7 @@ async function testConfigAndThresholds() {
       },
       cfgPath
     );
+    assert.equal(saved.language, "zh");
     assert.equal(saved.mode, "remind_only");
     assert.equal(saved.softBudgetRatio, 0.72);
     assert.equal(saved.budgetRatio, 0.85);
@@ -120,13 +135,15 @@ async function testConfigAndThresholds() {
     assert.deepEqual(loaded, saved);
 
     // Invalid values fall back safely and soft <= hard is enforced
-    const norm = normalizeConfig({ mode: "replace_delete", softBudgetRatio: 0.95, budgetRatio: 5 });
+    const norm = normalizeConfig({ language: "unknown", mode: "replace_delete", softBudgetRatio: 0.95, budgetRatio: 5 });
+    assert.equal(norm.language, "en");
     assert.equal(norm.mode, "continue");
     assert.equal(norm.budgetRatio, 0.9);
     assert.equal(norm.softBudgetRatio, 0.9);
 
     // Legacy single-point config compatibility
     const legacy = normalizeConfig({ budgetRatio: 0.75 });
+    assert.equal(legacy.language, "en");
     assert.equal(legacy.budgetRatio, 0.75);
     assert.equal(legacy.softBudgetRatio, 0.75);
 
@@ -138,9 +155,13 @@ async function testConfigAndThresholds() {
     };
 
     const defResolved = resolveThreshold(sampleReport, DEFAULT_CONFIG, "");
+    assert.equal(defResolved.language, "en");
     assert.equal(defResolved.softThreshold, 672000);
     assert.equal(defResolved.threshold, 756000);
     assert.equal(defResolved.hasSoftZone, true);
+
+    const zhResolved = resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, language: "zh" }, "");
+    assert.equal(zhResolved.language, "zh");
 
     const limResolved = resolveThreshold(
       sampleReport,
@@ -202,15 +223,37 @@ async function testPromptLoader() {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
     if (hadCustomBefore) fs.unlinkSync(customPath);
 
-    // 1) 4 built-in presets & new structured sections
+    // 1) 4 built-in presets & bilingual structured sections
     assert.equal(BUILTIN_PRESETS.length, 4);
     const defInfo = getActivePromptInfo();
     assert.equal(defInfo.id, "default");
+    assert.equal(defInfo.language, "en");
     assert.equal(defInfo.isCustom, false);
     assert.equal(defInfo.templates.length, 4);
-    assert.ok(defInfo.content.includes("最后一次用户输入（完整转载）"));
-    assert.ok(defInfo.content.includes("规划大纲"));
-    assert.ok(defInfo.content.includes("参考文献"));
+    assert.ok(defInfo.content.includes("Last User Input (Verbatim)"));
+    assert.ok(defInfo.content.includes("Plan Outline & Progress Checklist"));
+    assert.ok(defInfo.content.includes("References, Links & External Sources"));
+    assert.equal(/[\u4e00-\u9fff]/.test(defInfo.content), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(defInfo.name), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(defInfo.description), false);
+
+    const zhDefInfo = getActivePromptInfo({ language: "zh" });
+    assert.equal(zhDefInfo.id, "default");
+    assert.equal(zhDefInfo.language, "zh");
+    assert.ok(zhDefInfo.content.includes("最后一次用户输入（完整转载）"));
+    assert.ok(zhDefInfo.content.includes("规划大纲"));
+    assert.ok(zhDefInfo.content.includes("参考文献"));
+
+    // Cross-language alias resolution respects target runtime language
+    const enByZhAlias = getActivePromptInfo({ templateQuery: "调研", language: "en" });
+    assert.equal(enByZhAlias.id, "research-writing");
+    assert.equal(enByZhAlias.language, "en");
+    assert.equal(/[\u4e00-\u9fff]/.test(enByZhAlias.content), false);
+
+    const zhByEnAlias = getActivePromptInfo({ templateQuery: "engineering", language: "zh" });
+    assert.equal(zhByEnAlias.id, "coding-strict");
+    assert.equal(zhByEnAlias.language, "zh");
+    assert.ok(/[\u4e00-\u9fff]/.test(zhByEnAlias.content));
 
     // 2) Legacy save/reset compatibility
     const customInfo = saveCustomPrompt("# 自定义总结\n- 项目状态");
@@ -463,6 +506,7 @@ async function testMcpSearchSliceAndChain() {
         model: "Claude Opus 5.5 (Medium)",
         modelDigestText: splitRes.episodeDigest,
         skeleton: sk,
+        language: "zh",
       }),
       "utf8"
     );
@@ -655,9 +699,144 @@ async function testMcpSearchSliceAndChain() {
     assert.ok(compactChainText.includes("MAGIC_TOKEN_ALPHA"));
     assert.ok(compactChainText.length < 6000);
     const timelineText = rpcLines[4].result.content[0].text;
-    assert.ok(timelineText.includes("交接链历程总览"));
+    assert.ok(timelineText.includes("Handoff Chain Timeline"));
     const listAllPayload = JSON.parse(rpcLines[5].result.content[0].text);
     assert.equal(listAllPayload.totalChains, 1);
+
+    // Explicit Chinese rendering checks on timelineHandoff and formatCompactSearchText
+    const zhTimeline = await timelineHandoff({
+      conversationId: gen3Id,
+      scope: "chain",
+      mode: "digests",
+      language: "zh",
+    });
+    assert.ok(zhTimeline.text.includes("交接链历程总览"));
+    const zhCompactSearch = formatCompactSearchText(searchRes, 5500, "zh");
+    assert.ok(zhCompactSearch.includes("检索"));
+
+    // Clean English-only 2-generation chain fixture (zero CJK across all outputs)
+    const enRootId = "44444444-4444-4444-4444-444444444444";
+    const enChildId = "55555555-5555-5555-5555-555555555555";
+    const enRootLogs = path.join(fakeGemini, "antigravity", "brain", enRootId, ".system_generated", "logs");
+    const enChildLogs = path.join(fakeGemini, "antigravity", "brain", enChildId, ".system_generated", "logs");
+    fs.mkdirSync(enRootLogs, { recursive: true });
+    fs.mkdirSync(enChildLogs, { recursive: true });
+
+    const enRootTranscript = path.join(enRootLogs, "transcript.jsonl");
+    const enLines = [
+      JSON.stringify({
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-11-26T09:00:00Z",
+        content: "Implement the English-only pipeline module.",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        created_at: "2026-11-26T09:00:05Z",
+        content: "Architectural note: EN_ALPHA_TOKEN is active for Module B.",
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        source: "MODEL",
+        created_at: "2026-11-26T09:00:10Z",
+        content: "Edited module file.",
+        tool_calls: [{ name: "edit_file", args: { Path: "src/en-module.mjs" } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        created_at: "2026-11-26T09:00:15Z",
+        content: "Completed Module B verification cleanly.",
+      }),
+    ];
+    fs.writeFileSync(enRootTranscript, enLines.join("\n") + "\n", "utf8");
+    fs.writeFileSync(
+      path.join(enChildLogs, "transcript.jsonl"),
+      JSON.stringify({
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-11-26T09:05:00Z",
+        content: `Continued from conversation://${enRootId}`,
+      }) + "\n",
+      "utf8"
+    );
+
+    const enSk = await extractObjectiveSkeleton(enRootTranscript, { language: "en" });
+    const enDigestPath = getDigestPath(enRootId);
+    fs.mkdirSync(path.dirname(enDigestPath), { recursive: true });
+    const enDigestDoc = buildEpisodeDigestDocument({
+      conversationId: enRootId,
+      title: "English Core Task",
+      generation: 0,
+      model: "Claude Opus 5.5 (Medium)",
+      modelDigestText: "## Episode Summary\n- Verified Option B and finalized Module B.",
+      skeleton: enSk,
+      language: "en",
+    });
+    assert.equal(/[\u4e00-\u9fff]/.test(enDigestDoc), false);
+    fs.writeFileSync(enDigestPath, enDigestDoc, "utf8");
+
+    recordHandoffLink({
+      oldId: enRootId,
+      newId: enChildId,
+      origTitle: "English Core Task",
+      newTitle: "English Core Task (Part 2)",
+      modelId: "claude-opus-5-5-medium",
+      model: "Claude Opus 5.5 (Medium)",
+      digestPath: enDigestPath,
+      stats: enSk.stats,
+    });
+
+    const enSearch = await searchTranscript({
+      conversationId: enRootId,
+      query: "EN_ALPHA_TOKEN",
+      language: "en",
+    });
+    assert.ok(enSearch.totalMatches >= 1);
+    assert.equal(/[\u4e00-\u9fff]/.test(enSearch.compactText), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(formatCompactSearchText(enSearch, 5500, "en")), false);
+
+    const enSlice = await sliceTranscript({
+      conversationId: enRootId,
+      startLine: 1,
+      endLine: 4,
+      maxChars: 1200,
+      language: "en",
+    });
+    assert.equal(/[\u4e00-\u9fff]/.test(enSlice.text), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(enSlice.compactText), false);
+
+    const enChainList = await listHandoffChain({
+      conversationId: enChildId,
+      language: "en",
+    });
+    assert.equal(enChainList.chainLength, 2);
+    assert.equal(/[\u4e00-\u9fff]/.test(enChainList.compactText), false);
+
+    const enTimeline = await timelineHandoff({
+      conversationId: enChildId,
+      scope: "chain",
+      mode: "digests",
+      language: "en",
+    });
+    assert.ok(enTimeline.text.includes("Handoff Chain Timeline"));
+    assert.equal(/[\u4e00-\u9fff]/.test(enTimeline.text), false);
+
+    const enDirectTimeline = await getHandoffTimeline({
+      nodes: enChainList.chain,
+      targetNode: enChainList.chain[1],
+      scope: "chain",
+      mode: "digests",
+      language: "en",
+    });
+    assert.ok(enDirectTimeline.text.includes("Handoff Chain Timeline"));
+    assert.equal(/[\u4e00-\u9fff]/.test(enDirectTimeline.text), false);
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
@@ -666,16 +845,28 @@ async function testMcpSearchSliceAndChain() {
 }
 
 async function testHooksAndHandoffScripts() {
-  // 1) Guard PreToolUse hook
-  assert.equal(
-    inspectToolCall({
+  // 1) Guard PreToolUse hook (bilingual)
+  const enDeny = inspectToolCall({
+    toolCall: {
+      name: "read_file",
+      args: { Path: "C:/Users/demo/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl" },
+    },
+  });
+  assert.equal(enDeny.decision, "deny");
+  assert.ok(enDeny.reason.includes("[auto-handoff guard]"));
+  assert.equal(/[\u4e00-\u9fff]/.test(enDeny.reason), false);
+
+  const zhDeny = inspectToolCall(
+    {
       toolCall: {
         name: "read_file",
         args: { Path: "C:/Users/demo/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl" },
       },
-    }).decision,
-    "deny"
+    },
+    { language: "zh" }
   );
+  assert.equal(zhDeny.decision, "deny");
+  assert.ok(zhDeny.reason.includes("禁止直接整文件"));
   assert.equal(
     inspectToolCall({
       toolCall: {
@@ -753,18 +944,37 @@ async function testHooksAndHandoffScripts() {
   assert.equal(evCompacted.shouldTrigger, true);
   assert.equal(evCompacted.triggerReason, "compacted");
 
+  const enPromptInfo = getActivePromptInfo({ language: "en" });
+  const zhPromptInfo = getActivePromptInfo({ language: "zh" });
+
   const remindMsg = buildSystemMessage({
     conversationId: "11111111-1111-1111-1111-111111111111",
     report: fakeReport,
     resolved: evCompacted.resolved,
     config: { ...DEFAULT_CONFIG, mode: "remind_only" },
     triggerReason: "compacted",
-    promptInfo: getActivePromptInfo(),
+    promptInfo: enPromptInfo,
     transcriptPath: "/tmp/transcript.jsonl",
     handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
   });
   assert.ok(remindMsg.includes("[AUTO_HANDOFF_REMINDER]"));
   assert.ok(remindMsg.includes("handoff_search"));
+  assert.equal(/[\u4e00-\u9fff]/.test(remindMsg), false);
+
+  const hardMsgEn = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: fakeReport,
+    resolved: evCompacted.resolved,
+    config: DEFAULT_CONFIG,
+    triggerReason: "compacted",
+    triggerLevel: "hard",
+    promptInfo: enPromptInfo,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(hardMsgEn.includes("[AUTO_HANDOFF_TRIGGERED]"));
+  assert.ok(hardMsgEn.includes("Immediately pause"));
+  assert.equal(/[\u4e00-\u9fff]/.test(hardMsgEn), false);
 
   // Soft-zone + hard-takeover dual-watermark tests (80% - 90% on 840k => 672k - 756k)
   const softReport = {
@@ -790,12 +1000,13 @@ async function testHooksAndHandoffScripts() {
     config: DEFAULT_CONFIG,
     triggerReason: evSoft.triggerReason,
     triggerLevel: evSoft.triggerLevel,
-    promptInfo: getActivePromptInfo(),
+    promptInfo: enPromptInfo,
     transcriptPath: "/tmp/transcript.jsonl",
     handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
   });
   assert.ok(softAdvisoryMsg.includes("[AUTO_HANDOFF_ADVISORY]"));
-  assert.ok(softAdvisoryMsg.includes("自主择机交接提示"));
+  assert.ok(softAdvisoryMsg.includes("choose a clean handoff moment"));
+  assert.equal(/[\u4e00-\u9fff]/.test(softAdvisoryMsg), false);
 
   const softRemindMsg = buildSystemMessage({
     conversationId: "11111111-1111-1111-1111-111111111111",
@@ -804,11 +1015,55 @@ async function testHooksAndHandoffScripts() {
     config: { ...DEFAULT_CONFIG, mode: "remind_only" },
     triggerReason: evSoft.triggerReason,
     triggerLevel: evSoft.triggerLevel,
-    promptInfo: getActivePromptInfo(),
+    promptInfo: enPromptInfo,
     transcriptPath: "/tmp/transcript.jsonl",
     handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
   });
   assert.ok(softRemindMsg.includes("[AUTO_HANDOFF_SOFT_REMINDER]"));
+  assert.equal(/[\u4e00-\u9fff]/.test(softRemindMsg), false);
+
+  const zhConfig = { ...DEFAULT_CONFIG, language: "zh" };
+  const softAdvisoryMsgZh = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    resolved: evSoft.resolved,
+    config: zhConfig,
+    triggerReason: evSoft.triggerReason,
+    triggerLevel: evSoft.triggerLevel,
+    promptInfo: zhPromptInfo,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(softAdvisoryMsgZh.includes("[AUTO_HANDOFF_ADVISORY]"));
+  assert.ok(softAdvisoryMsgZh.includes("自主择机交接提示"));
+
+  const hardMsgZh = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: fakeReport,
+    resolved: evCompacted.resolved,
+    config: zhConfig,
+    triggerReason: "compacted",
+    triggerLevel: "hard",
+    promptInfo: zhPromptInfo,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(hardMsgZh.includes("[AUTO_HANDOFF_TRIGGERED]"));
+  assert.ok(hardMsgZh.includes("立即暂停"));
+
+  const softRemindMsgZh = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    resolved: evSoft.resolved,
+    config: { ...zhConfig, mode: "remind_only" },
+    triggerReason: evSoft.triggerReason,
+    triggerLevel: evSoft.triggerLevel,
+    promptInfo: zhPromptInfo,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(softRemindMsgZh.includes("[AUTO_HANDOFF_SOFT_REMINDER]"));
+  assert.ok(softRemindMsgZh.includes("仅提醒"));
 
   // Second PreInvocation inside soft zone does not spam again
   const evSoftRepeat = evaluateHandoffTrigger({
@@ -946,7 +1201,8 @@ async function testHooksAndHandoffScripts() {
     const parsed = JSON.parse(preRes.stdout);
     assert.ok(Array.isArray(parsed.injectSteps) && parsed.injectSteps.length === 1);
     assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("[AUTO_HANDOFF_TRIGGERED]"));
-    assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("立即暂停"));
+    assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("Immediately pause"));
+    assert.equal(/[\u4e00-\u9fff]/.test(parsed.injectSteps[0].systemMessage.systemMessage), false);
 
     const stopRes = await runSubprocess(path.join(ROOT, "hooks", "check-threshold.js"), {
       stdin: JSON.stringify({
@@ -962,12 +1218,21 @@ async function testHooksAndHandoffScripts() {
     const stopParsed = JSON.parse(stopRes.stdout);
     assert.equal(stopParsed.decision, "continue");
     assert.ok(stopParsed.reason.includes("[AUTO_HANDOFF_TRIGGERED]"));
+    assert.equal(/[\u4e00-\u9fff]/.test(stopParsed.reason), false);
   }
 
-  // 3) handoff.mjs dry-run & title/prompt builders
-  assert.equal(computeNextTitle("项目A"), "项目A (续1)");
-  assert.equal(computeNextTitle("项目A (续2)"), "项目A (续3)");
-  const promptPreview = buildHandoffPrompt({
+  // 3) handoff.mjs dry-run & bilingual title/prompt builders
+  assert.equal(computeNextTitle("Demo", "en"), "Demo (Part 2)");
+  assert.equal(computeNextTitle("Demo (Part 2)", "en"), "Demo (Part 3)");
+  assert.equal(computeNextTitle("项目A (续1)", "en"), "项目A (Part 3)");
+  assert.equal(computeNextTitle("  ", "en"), "Untitled Conversation (Part 2)");
+
+  assert.equal(computeNextTitle("项目A", "zh"), "项目A (续1)");
+  assert.equal(computeNextTitle("项目A (续2)", "zh"), "项目A (续3)");
+  assert.equal(computeNextTitle("Demo (Part 2)", "zh"), "Demo (续2)");
+  assert.equal(computeNextTitle("  ", "zh"), "未命名对话 (续1)");
+
+  const promptPreviewEn = buildHandoffPrompt({
     origTitle: "Demo",
     currentId: "11111111-1111-1111-1111-111111111111",
     absSummaryPath: "/tmp/summary.md",
@@ -976,16 +1241,38 @@ async function testHooksAndHandoffScripts() {
     fullTranscriptPath: "/tmp/transcript_full.jsonl",
     fullExists: false,
     compacted: false,
+    language: "en",
   });
-  assert.ok(promptPreview.includes("第一目的是明确"));
-  assert.ok(promptPreview.includes("继续推进未完成任务"));
-  assert.ok(promptPreview.includes("handoff_search"));
-  assert.ok(promptPreview.includes("handoff_search_chain"));
-  assert.ok(promptPreview.includes("handoff_list_chain"));
-  assert.ok(promptPreview.includes("请勿凭记忆猜测"));
+  assert.ok(promptPreviewEn.includes("first priority is to align with the Original Root Goal"));
+  assert.ok(promptPreviewEn.includes("never guess"));
+  assert.ok(promptPreviewEn.includes("handoff_search"));
+  assert.ok(promptPreviewEn.includes("handoff_search_chain"));
+  assert.ok(promptPreviewEn.includes("handoff_list_chain"));
+  assert.equal(/[\u4e00-\u9fff]/.test(promptPreviewEn), false);
+
+  const promptPreviewZh = buildHandoffPrompt({
+    origTitle: "测试项目",
+    currentId: "11111111-1111-1111-1111-111111111111",
+    absSummaryPath: "/tmp/summary.md",
+    summaryContent: "# 交接大总结",
+    transcriptPath: "/tmp/transcript.jsonl",
+    fullTranscriptPath: "/tmp/transcript_full.jsonl",
+    fullExists: false,
+    compacted: true,
+    language: "zh",
+  });
+  assert.ok(promptPreviewZh.includes("第一目的是明确"));
+  assert.ok(promptPreviewZh.includes("继续推进未完成任务"));
+  assert.ok(promptPreviewZh.includes("handoff_search"));
+  assert.ok(promptPreviewZh.includes("handoff_search_chain"));
+  assert.ok(promptPreviewZh.includes("handoff_list_chain"));
+  assert.ok(promptPreviewZh.includes("请勿凭记忆猜测"));
+  assert.ok(promptPreviewZh.includes("原生压缩警示"));
+
   execFileSync(process.execPath, [path.join(ROOT, "scripts", "handoff.mjs"), "--dry-run"], {
     stdio: "pipe",
   });
+
   const resolveRes = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
     args: ["--resolve-prompt", "--template", "调研"],
   });
@@ -993,21 +1280,63 @@ async function testHooksAndHandoffScripts() {
   const resolvedPrompt = JSON.parse(resolveRes.stdout);
   assert.equal(resolvedPrompt.id, "research-writing");
   assert.equal(resolvedPrompt.scope, "explicit");
+  assert.equal(resolvedPrompt.language, "en");
+  assert.equal(/[\u4e00-\u9fff]/.test(resolvedPrompt.content), false);
 
-  // 4) install.mjs copy + preserve config + presets + uninstall in temp target
+  const resolveResZh = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+    args: ["--resolve-prompt", "--template", "engineering", "--lang", "zh"],
+  });
+  assert.equal(resolveResZh.code, 0);
+  const resolvedPromptZh = JSON.parse(resolveResZh.stdout);
+  assert.equal(resolvedPromptZh.id, "coding-strict");
+  assert.equal(resolvedPromptZh.language, "zh");
+  assert.ok(/[\u4e00-\u9fff]/.test(resolvedPromptZh.content));
+
+  // 4) install.mjs copy + bilingual locale sync + preserve config + presets + uninstall in temp target
   const tmpTarget = path.join(makeTempDir("ah-inst-"), "auto-handoff");
   try {
-    const res1 = installPlugin({ targetDir: tmpTarget });
+    const res1 = installPlugin({ targetDir: tmpTarget, lang: "en" });
     assert.equal(res1.action, "copy");
+    assert.equal(res1.language, "en");
     assert.ok(fs.existsSync(path.join(tmpTarget, "plugin.json")));
     assert.ok(fs.existsSync(path.join(tmpTarget, "config.json")));
+    assert.ok(fs.existsSync(path.join(tmpTarget, "locales", "en", "plugin.json")));
+    assert.ok(fs.existsSync(path.join(tmpTarget, "locales", "zh", "plugin.json")));
     assert.ok(fs.existsSync(path.join(tmpTarget, "prompts", "presets", "coding-strict.md")));
     assert.ok(fs.existsSync(path.join(tmpTarget, "prompts", "presets", "research-writing.md")));
     assert.ok(fs.existsSync(path.join(tmpTarget, "prompts", "presets", "creative-rp.md")));
+    assert.ok(fs.existsSync(path.join(tmpTarget, "prompts", "zh", "default.md")));
+    assert.ok(fs.existsSync(path.join(tmpTarget, "prompts", "zh", "presets", "coding-strict.md")));
+
+    const cfgEn = JSON.parse(fs.readFileSync(path.join(tmpTarget, "config.json"), "utf8"));
+    assert.equal(cfgEn.language, "en");
+    for (const [rootRel, enRel] of [
+      ["plugin.json", path.join("locales", "en", "plugin.json")],
+      [path.join("rules", "AGENTS.md"), path.join("locales", "en", "AGENTS.md")],
+      [path.join("skills", "handoff", "SKILL.md"), path.join("locales", "en", "SKILL.md")],
+    ]) {
+      const installedText = fs.readFileSync(path.join(tmpTarget, rootRel), "utf8");
+      const enText = fs.readFileSync(path.join(ROOT, enRel), "utf8");
+      assert.equal(installedText, enText);
+      assert.equal(/[\u4e00-\u9fff]/.test(installedText), false);
+    }
+
     fs.writeFileSync(path.join(tmpTarget, "config.json"), JSON.stringify({ mode: "remind_only" }), "utf8");
     installPlugin({ targetDir: tmpTarget, force: false });
     const preserved = JSON.parse(fs.readFileSync(path.join(tmpTarget, "config.json"), "utf8"));
     assert.equal(preserved.mode, "remind_only");
+
+    installPlugin({ targetDir: tmpTarget, force: false, lang: "zh" });
+    const updatedZh = JSON.parse(fs.readFileSync(path.join(tmpTarget, "config.json"), "utf8"));
+    assert.equal(updatedZh.mode, "remind_only");
+    assert.equal(updatedZh.language, "zh");
+    assert.ok(fs.readFileSync(path.join(tmpTarget, "rules", "AGENTS.md"), "utf8").includes("Auto Handoff 规则"));
+    assert.ok(fs.readFileSync(path.join(tmpTarget, "skills", "handoff", "SKILL.md"), "utf8").includes("续"));
+    assert.equal(
+      fs.readFileSync(path.join(tmpTarget, "plugin.json"), "utf8"),
+      fs.readFileSync(path.join(ROOT, "locales", "zh", "plugin.json"), "utf8")
+    );
+
     const un = installPlugin({ targetDir: tmpTarget, uninstall: true });
     assert.equal(un.existed, true);
     assert.equal(fs.existsSync(tmpTarget), false);
@@ -1023,17 +1352,72 @@ async function testStaticHygieneAndSyntax() {
     "hooks.json",
     "mcp_config.json",
     "config.json",
+    "locales/en/plugin.json",
+    "locales/zh/plugin.json",
     "sidecars/handoff/sidecar.json",
     "sidecars/handoff/package.json",
+    "sidecars/handoff/locales/en.json",
+    "sidecars/handoff/locales/zh.json",
   ];
   for (const rel of jsonFiles) {
     JSON.parse(fs.readFileSync(path.join(ROOT, rel), "utf8"));
+  }
+
+  // Sidecar locale parity check (identical sorted keys + non-empty string values)
+  const sidecarEn = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "sidecars/handoff/locales/en.json"), "utf8")
+  );
+  const sidecarZh = JSON.parse(
+    fs.readFileSync(path.join(ROOT, "sidecars/handoff/locales/zh.json"), "utf8")
+  );
+  const enKeys = Object.keys(sidecarEn).sort();
+  const zhKeys = Object.keys(sidecarZh).sort();
+  assert.deepEqual(enKeys, zhKeys);
+  for (const k of enKeys) {
+    assert.equal(typeof sidecarEn[k], "string");
+    assert.ok(sidecarEn[k].length > 0, `Empty en locale string for key: ${k}`);
+    assert.equal(typeof sidecarZh[k], "string");
+    assert.ok(sidecarZh[k].length > 0, `Empty zh locale string for key: ${k}`);
+  }
+
+  // Zero CJK in all 12 pure-English repo files
+  const pureEnglishFiles = [
+    "plugin.json",
+    "rules/AGENTS.md",
+    "skills/handoff/SKILL.md",
+    "locales/en/plugin.json",
+    "locales/en/AGENTS.md",
+    "locales/en/SKILL.md",
+    "prompts/default.md",
+    "prompts/presets/coding-strict.md",
+    "prompts/presets/research-writing.md",
+    "prompts/presets/creative-rp.md",
+    "sidecars/handoff/locales/en.json",
+    "sidecars/handoff/index.html",
+  ];
+  for (const rel of pureEnglishFiles) {
+    const text = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    assert.equal(/[\u4e00-\u9fff]/.test(text), false, `Unexpected CJK found in ${rel}`);
+  }
+
+  // Root static files must match locales/en/* byte-for-byte
+  for (const [rootRel, enRel] of [
+    ["plugin.json", "locales/en/plugin.json"],
+    ["rules/AGENTS.md", "locales/en/AGENTS.md"],
+    ["skills/handoff/SKILL.md", "locales/en/SKILL.md"],
+  ]) {
+    assert.equal(
+      fs.readFileSync(path.join(ROOT, rootRel), "utf8"),
+      fs.readFileSync(path.join(ROOT, enRel), "utf8"),
+      `${rootRel} does not match ${enRel}`
+    );
   }
 
   const jsFiles = [
     "lib/paths.mjs",
     "lib/chains.mjs",
     "lib/config.mjs",
+    "lib/i18n.mjs",
     "lib/digest.mjs",
     "lib/history-index.mjs",
     "lib/prompt-loader.mjs",
@@ -1059,7 +1443,7 @@ async function testStaticHygieneAndSyntax() {
 
   // Ensure no machine-specific paths leaked into repo files
   const forbidden = [/C:\\\\?Users\\\\?/i, /C:\/Users\//i, /E:\\\\?AGENT/i, /E:\/AGENT/i];
-  const scanDirs = ["lib", "hooks", "mcp", "scripts", "sidecars", "prompts", "rules", "skills", "assets"];
+  const scanDirs = ["lib", "locales", "hooks", "mcp", "scripts", "sidecars", "prompts", "rules", "skills", "assets"];
   for (const dir of scanDirs) {
     const stack = [path.join(ROOT, dir)];
     while (stack.length > 0) {

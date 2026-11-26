@@ -1,4 +1,5 @@
 {
+  "language": "en",
   "mode": "continue",
   "thresholdMode": "budget_ratio",
   "softBudgetRatio": 0.8,

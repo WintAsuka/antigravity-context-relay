@@ -19,6 +19,9 @@
 ## 核心特点
 
 - **彻底独立、零依赖**：纯 Node.js ESM 实现（不依赖 Python 或任何第三方 npm 包）。在 Node 22.5+ 上直接使用内置 `node:sqlite` 解析会话数据库；在老版本或缺少 `.db` 时自动降级到 `transcript.jsonl` 估算，真正跨平台可用。
+- **中英双语彻底隔离与一键切换**：
+  - 仓库默认使用纯英文（`"language": "en"`），将中英两套静态宿主清单（`locales/en/` 与 `locales/zh/`）、内置总结模板（`prompts/` 与 `prompts/zh/`）、侧边栏界面语言包（`sidecars/handoff/locales/{en,zh}.json`）、Hook 提示词、MCP 紧凑输出及续接命名规则（英文 `(Part 2)` → `(Part 3)` vs 中文 `(续1)` → `(续2)`）彻底隔离、互不混杂。
+  - 可在侧边栏顶栏点击 `ZH` / `EN` 按钮随时一键切换（自动写回 `config.json` 并同步 `plugin.json`、`rules/AGENTS.md` 与 `skills/handoff/SKILL.md`），或安装时直接指定 `--lang zh`；跨语言续接时自动在 `(Part N)` 与 `(续N)` 之间平滑换算编号。
 - **实时上下文监控面板**：侧边栏完整提供 100 格 1% 用量点阵、14 项分类 token 明细、Checkpoints 状态、当前上下文文件列表与 CLI 格式 `Copy as text` 导出，同时叠加交接水位进度条、交接链胶囊条与一键 `/handoff` 按钮。
 - **零滞后任务途中 + 回合收尾双保险触发**：
   - **尾部实时增量计数**：[lib/context-report.mjs](lib/context-report.mjs) 在最新 `gen_metadata` 快照之外继续累加 `steps` 表中刚完成的 `PLANNER_RESPONSE` 与工具输出结果，消除 1 轮延迟。
@@ -31,7 +34,7 @@
     - **调研与文档写作版**：强化核心研究问题、章节大纲进度、已核实出处 URL 与可信度缺口。
     - **创意写作与剧情版**：去除工程噪音，强化人设红线、人物关系、伏笔信物与最新停顿现场。
   - 支持在侧边栏「总结模板」页复制、创建、编辑与删除多套自定义模板，持久化保存在 `~/.gemini/auto-handoff/prompts/`（插件升级不覆盖，自动兼容迁移旧 `custom.md`）。
-  - **按链继承**：为某个对话指定模板（或在聊天里使用 `/handoff <模板名>`）后，后续自动或手动创建的 `(续1)`、`(续2)`… 默认沿用同一套模板。
+  - **按链继承**：为某个对话指定模板（或在聊天里使用 `/handoff <模板名>`）后，后续自动或手动创建的 `(续1)`、`(续2)`…（英文模式下为 `(Part 2)`、`(Part 3)`…）默认沿用同一套模板。
 - **持久化历史链账本 + 跨代检索切片 MCP + 防读全文护栏**：
   - 将多代交接谱系持久化写入 `~/.gemini/auto-handoff/chains.json`，多次迭代与插件升级后仍可完整追溯任意旧对话链接。
   - `PreToolUse` 钩子自动拦截针对 `transcript.jsonl` / `transcript_full.jsonl` 的无限制整文件读取。
@@ -48,14 +51,33 @@
 git clone https://github.com/WintAsuka/antigravity-auto-handoff.git
 cd antigravity-auto-handoff
 
-# 复制安装到 ~/.gemini/config/plugins/auto-handoff（桌面端推荐；自动保留已有 config.json 与用户模板）
+# 安装中文版到 ~/.gemini/config/plugins/auto-handoff（桌面端推荐；自动保留已有 config.json 阈值与用户模板）
+node scripts/install.mjs --lang zh
+
+# 或使用默认纯英文安装
 node scripts/install.mjs
 ```
 
 > [!NOTE]
-> Windows 下 Antigravity 桌面端的插件扫描器可能会跳过 `--link` 创建的目录联接（Junction），桌面端部署请使用默认的复制安装模式（`node scripts/install.mjs`）。
+> Windows 下 Antigravity 桌面端的插件扫描器可能会跳过 `--link` 创建的目录联接（Junction），桌面端部署请使用默认的复制安装模式（`node scripts/install.mjs --lang zh`）。
 
 重启 Antigravity 桌面端，在 Customizations 中开启 **Auto Handoff**，即可在右侧面板打开 **Auto Handoff**。
+
+## 核心配置（`config.json`）
+
+所有参数均可直接在侧边栏「交接设置」中可视化调节，或直接编辑 `config.json`：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `language` | `"en"` | `"en"`（纯英界面/提示词/`(Part N)` 命名）或 `"zh"`（中文界面/提示词/`(续N)` 命名）；安装时传 `--lang zh` 可自动设为 `"zh"` |
+| `mode` | `"continue"` | `"continue"`（自动创建续接对话）或 `"remind_only"`（仅提示） |
+| `thresholdMode` | `"budget_ratio"` | `"budget_ratio"`、`"limit_ratio"` 或 `"fixed"` |
+| `softBudgetRatio` | `0.8` | 软提醒比例（`0.1` – `1.0`，`<= budgetRatio`）；设为与 `budgetRatio` 相等即退回单点触发 |
+| `budgetRatio` | `0.9` | 硬接管比例（`0.1` – `1.0`） |
+| `fixedSoftThresholdTokens` | `160000` | `thresholdMode` 为 `"fixed"` 时的软提醒 Token 阈值 |
+| `fixedThresholdTokens` | `200000` | `thresholdMode` 为 `"fixed"` 时的硬接管 Token 阈值 |
+| `handoffOnCompacted` | `true` | 检测到原生压缩（`compacted=true`）时立即触发交接 |
+| `modelOverrides` | `{}` | 按模型名/ID 覆写阈值，支持单数字或 `{ "soft": N, "hard": M }` 对象 |
 
 ## 运行测试
 

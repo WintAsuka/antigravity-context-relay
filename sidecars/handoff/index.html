@@ -5,7 +5,7 @@
   antigravity-desktop-context (https://github.com/dimitr-io/antigravity-desktop-context),
   Copyright (c) 2026 Dimitrios Ioannidis, licensed under the MIT License.
 -->
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -89,6 +89,7 @@
   .live { width: 6px; height: 6px; border-radius: 50%; background: var(--empty); flex: none; }
   .live.on { background: var(--c-ok); }
   .top-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+  .lang-btn { font-size: 11px; padding: 3px 7px; font-weight: 600; }
 
   button {
     font: inherit;
@@ -630,113 +631,114 @@
   <header class="topbar">
     <div class="top">
       <div class="model">
-        <span class="live" id="live-dot" title="等待连接"></span>
+        <span class="live" id="live-dot" data-i18n-title="topbar.waitConnect" title="Waiting for connection"></span>
         <span class="model-label" id="model-name">Auto Handoff</span>
       </div>
       <div class="top-actions">
-        <button id="btn-copy" title="复制 CLI 格式上下文报告" disabled>Copy as text</button>
-        <button id="btn-handoff" class="btn-primary" title="立即发送 /handoff 生成大总结并创建续接对话" disabled>立即交接 (/handoff)</button>
+        <button id="btn-lang-toggle" class="lang-btn" data-i18n="topbar.langSwitchBtn" data-i18n-title="topbar.langSwitchTitle" title="Switch interface &amp; handoff language">EN/ZH</button>
+        <button id="btn-copy" data-i18n="topbar.copyBtn" data-i18n-title="topbar.copyBtnTitle" title="Copy CLI-style context report" disabled>Copy as text</button>
+        <button id="btn-handoff" class="btn-primary" data-i18n="topbar.handoffBtn" data-i18n-title="topbar.handoffBtnTitle" title="Send /handoff to generate a summary and open a continuation chat" disabled>Handoff (/handoff)</button>
       </div>
     </div>
 
     <div id="handoff-confirm" class="confirm-bar hidden">
-      <span>确认向当前对话发送 <code>/handoff</code>，生成结构化大总结并创建继承标题的新对话？</span>
+      <span data-i18n-html="confirm.handoffHtml">Send <code>/handoff</code> to this conversation to generate a structured summary and spawn a continuation session?</span>
       <div class="confirm-actions">
-        <button id="btn-handoff-no">取消</button>
-        <button id="btn-handoff-yes" class="btn-primary">确认发送</button>
+        <button id="btn-handoff-no" data-i18n="confirm.cancel">Cancel</button>
+        <button id="btn-handoff-yes" class="btn-primary" data-i18n="confirm.send">Confirm</button>
       </div>
     </div>
     <div id="handoff-banner" class="handoff-banner hidden"></div>
 
     <div class="tabs" role="tablist">
-      <button class="tab active" role="tab" aria-selected="true" data-tab="monitor">上下文监控</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="history">历史链</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="settings">交接设置</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="prompt">总结模板</button>
+      <button class="tab active" role="tab" aria-selected="true" data-tab="monitor" data-i18n="tabs.monitor">Context Monitor</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="history" data-i18n="tabs.history">Chain History</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="settings" data-i18n="tabs.settings">Settings</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="prompt" data-i18n="tabs.prompt">Templates</button>
     </div>
   </header>
 
   <!-- Tab 1: Monitor (updated on 3s poll) -->
   <div id="tab-monitor" class="tab-panel">
-    <p class="empty">Loading…</p>
+    <p class="empty" data-i18n="monitor.loading">Loading…</p>
   </div>
 
   <!-- Tab 2: History Chain & Slicer (never wiped by 3s poll) -->
   <div id="tab-history" class="tab-panel hidden">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <span class="field-label" style="margin:0">持久化交接链 (chains.json)</span>
-      <button type="button" id="btn-refresh-chains" class="mini-btn">刷新记录</button>
+      <span class="field-label" style="margin:0" data-i18n="history.registryTitle">Persisted Handoff Chains (chains.json)</span>
+      <button type="button" id="btn-refresh-chains" class="mini-btn" data-i18n="history.refreshBtn">Refresh</button>
     </div>
-    <div id="chains-list"><p class="dim" style="font-size:12px">正在加载历史链…</p></div>
+    <div id="chains-list"><p class="dim" style="font-size:12px" data-i18n="history.loadingChains">Loading handoff chains…</p></div>
 
     <section>
-      <h2>旧对话检索与时间线 <span class="hint">FTS5 · timeline · slice</span></h2>
+      <h2><span data-i18n="history.searchSectionTitle">History Search &amp; Timeline</span> <span class="hint">FTS5 · timeline · slice</span></h2>
       <div class="field">
-        <label class="field-label" for="hist-target">目标对话 / 检索范围</label>
+        <label class="field-label" for="hist-target" data-i18n="history.targetLabel">Target Session / Scope</label>
         <select id="hist-target"></select>
       </div>
       <div class="filter-grid">
         <div>
-          <label class="field-label" for="hist-search-scope">检索内容</label>
+          <label class="field-label" for="hist-search-scope" data-i18n="history.searchContentLabel">Search Content</label>
           <select id="hist-search-scope">
-            <option value="all" selected>档案 + 原文</option>
-            <option value="digests">仅本代档案与交接包</option>
-            <option value="transcript">仅原始记录</option>
+            <option value="all" selected data-i18n="history.scopeAll">Digests + Transcripts</option>
+            <option value="digests" data-i18n="history.scopeDigests">Digests &amp; Summaries Only</option>
+            <option value="transcript" data-i18n="history.scopeTranscript">Transcripts Only</option>
           </select>
         </div>
         <div>
-          <label class="field-label" for="hist-types">消息类型</label>
+          <label class="field-label" for="hist-types" data-i18n="history.typesLabel">Step Filter</label>
           <select id="hist-types">
-            <option value="" selected>不限类型</option>
-            <option value="chat_only">仅正文 (跳过工具)</option>
-            <option value="USER_INPUT">仅用户提问</option>
-            <option value="PLANNER_RESPONSE">仅模型答复</option>
-            <option value="ERROR_MESSAGE">仅报错记录</option>
+            <option value="" selected data-i18n="history.typeAll">All Types</option>
+            <option value="chat_only" data-i18n="history.typeChatOnly">Chat Only (Skip Tools)</option>
+            <option value="USER_INPUT" data-i18n="history.typeUser">User Inputs Only</option>
+            <option value="PLANNER_RESPONSE" data-i18n="history.typePlanner">Assistant Replies Only</option>
+            <option value="ERROR_MESSAGE" data-i18n="history.typeError">Errors Only</option>
           </select>
         </div>
         <div>
-          <label class="field-label" for="hist-order">排序方式</label>
+          <label class="field-label" for="hist-order" data-i18n="history.orderLabel">Sort Order</label>
           <select id="hist-order">
-            <option value="relevance" selected>相关性优先</option>
-            <option value="newest">最新优先</option>
-            <option value="oldest">最早优先</option>
+            <option value="relevance" selected data-i18n="history.orderRelevance">Relevance First</option>
+            <option value="newest" data-i18n="history.orderNewest">Newest First</option>
+            <option value="oldest" data-i18n="history.orderOldest">Oldest First</option>
           </select>
         </div>
       </div>
       <div class="search-row">
-        <input id="hist-query" type="text" placeholder="支持多词空格 AND 与中文子串搜索…">
-        <button type="button" id="btn-hist-search" class="btn-primary">检索</button>
+        <input id="hist-query" type="text" data-i18n-placeholder="history.queryPlaceholder" placeholder="Keywords (AND) or substring search…">
+        <button type="button" id="btn-hist-search" class="btn-primary" data-i18n="history.searchBtn">Search</button>
       </div>
       <div class="actions-bar" style="margin:0 0 8px">
-        <button type="button" id="btn-hist-chain-digests" class="mini-btn">链历程总览</button>
-        <button type="button" id="btn-hist-turns" class="mini-btn">当前轮次骨架</button>
-        <button type="button" id="btn-hist-digest" class="mini-btn">当前本代档案</button>
+        <button type="button" id="btn-hist-chain-digests" class="mini-btn" data-i18n="history.chainDigestsBtn">Chain Digests</button>
+        <button type="button" id="btn-hist-turns" class="mini-btn" data-i18n="history.turnsBtn">Turn Skeleton</button>
+        <button type="button" id="btn-hist-digest" class="mini-btn" data-i18n="history.digestBtn">Session Digest</button>
       </div>
       <div id="hist-search-status" class="status-msg" style="margin-bottom:6px"></div>
       <div id="hist-matches"></div>
 
       <div class="slice-grid">
         <div>
-          <label class="field-label" for="hist-start">起始行</label>
+          <label class="field-label" for="hist-start" data-i18n="history.startLine">Start Line</label>
           <input id="hist-start" type="number" min="1" value="1">
         </div>
         <div>
-          <label class="field-label" for="hist-end">结束行</label>
+          <label class="field-label" for="hist-end" data-i18n="history.endLine">End Line</label>
           <input id="hist-end" type="number" min="1" value="15">
         </div>
         <div>
-          <label class="field-label" for="hist-maxchars">字符上限</label>
+          <label class="field-label" for="hist-maxchars" data-i18n="history.maxChars">Max Chars</label>
           <input id="hist-maxchars" type="number" min="200" max="12000" step="200" value="4000">
         </div>
       </div>
       <div class="actions-bar" style="margin:0 0 8px">
-        <select id="hist-include-tools" class="inline-select" title="工具步骤展示模式">
-          <option value="summary" selected>工具：单行摘要 (推荐)</option>
-          <option value="none">工具：跳过</option>
-          <option value="full">工具：完整详情</option>
+        <select id="hist-include-tools" class="inline-select" data-i18n-title="history.includeToolsTitle" title="Tool step display mode">
+          <option value="summary" selected data-i18n="history.toolsSummary">Tools: 1-line summary (recommended)</option>
+          <option value="none" data-i18n="history.toolsNone">Tools: skip</option>
+          <option value="full" data-i18n="history.toolsFull">Tools: full details</option>
         </select>
-        <button type="button" id="btn-hist-slice">安全切片读取</button>
-        <button type="button" id="btn-hist-next" class="hidden">下一页</button>
+        <button type="button" id="btn-hist-slice" data-i18n="history.sliceBtn">Safe Slice</button>
+        <button type="button" id="btn-hist-next" class="hidden" data-i18n="history.nextBtn">Next Page</button>
         <span id="hist-slice-status" class="status-msg"></span>
       </div>
       <div id="hist-slice-out" class="slice-output hidden"></div>
@@ -746,73 +748,73 @@
   <!-- Tab 3: Settings (never wiped by 3s poll) -->
   <div id="tab-settings" class="tab-panel hidden">
     <div class="field">
-      <label class="field-label" for="cfg-threshold-mode">触发阈值计算方式</label>
+      <label class="field-label" for="cfg-threshold-mode" data-i18n="settings.calcModeLabel">Threshold Calculation Mode</label>
       <select id="cfg-threshold-mode">
-        <option value="budget_ratio">按请求预算比例 (budget_ratio)</option>
-        <option value="limit_ratio">按窗口上限比例 (limit_ratio)</option>
-        <option value="fixed">固定 Token 上限 (fixed)</option>
+        <option value="budget_ratio" data-i18n="settings.modeBudgetRatio">% of Request Budget (budget_ratio)</option>
+        <option value="limit_ratio" data-i18n="settings.modeLimitRatio">% of Context Window (limit_ratio)</option>
+        <option value="fixed" data-i18n="settings.modeFixed">Fixed Token Threshold (fixed)</option>
       </select>
     </div>
 
     <div class="field" id="cfg-ratio-group">
-      <label class="field-label">触发区间比例 (软提醒 15%–95% → 硬接管 20%–95%)</label>
+      <label class="field-label" data-i18n="settings.ratioGroupLabel">Trigger Zone Ratio (Soft 15%–95% → Hard 20%–95%)</label>
       <div class="dual-row">
         <div class="slider-row">
-          <span class="slider-tag soft">软提醒</span>
+          <span class="slider-tag soft" data-i18n="settings.softTag">Soft</span>
           <input id="cfg-soft-ratio-range" type="range" min="15" max="95" step="1" value="80">
           <input id="cfg-soft-ratio-num" type="number" min="15" max="95" step="1" value="80">
           <span class="dim">%</span>
         </div>
         <div class="slider-row">
-          <span class="slider-tag hard">硬接管</span>
+          <span class="slider-tag hard" data-i18n="settings.hardTag">Hard</span>
           <input id="cfg-ratio-range" type="range" min="20" max="95" step="1" value="90">
           <input id="cfg-ratio-num" type="number" min="20" max="95" step="1" value="90">
           <span class="dim">%</span>
         </div>
       </div>
-      <div class="field-hint" id="cfg-ratio-hint">软提醒区允许模型自行收尾后择机交接；软=硬即退回单点触发</div>
+      <div class="field-hint" id="cfg-ratio-hint" data-i18n="settings.ratioHintDefault">Soft zone lets the model wrap up cleanly; set Soft = Hard for single-point mode</div>
       <div class="chips" id="cfg-ratio-chips">
-        <button type="button" class="chip" data-soft="65" data-hard="75">65%–75%</button>
-        <button type="button" class="chip" data-soft="75" data-hard="85">75%–85%</button>
-        <button type="button" class="chip" data-soft="80" data-hard="90">80%–90% (推荐)</button>
-        <button type="button" class="chip" data-soft="75" data-hard="75">75% 单点</button>
+        <button type="button" class="chip" data-soft="65" data-hard="75" data-i18n="settings.chip65_75">65%–75%</button>
+        <button type="button" class="chip" data-soft="75" data-hard="85" data-i18n="settings.chip75_85">75%–85%</button>
+        <button type="button" class="chip" data-soft="80" data-hard="90" data-i18n="settings.chip80_90">80%–90% (Rec)</button>
+        <button type="button" class="chip" data-soft="75" data-hard="75" data-i18n="settings.chip75_single">75% Single</button>
       </div>
     </div>
 
     <div class="field hidden" id="cfg-fixed-group">
-      <label class="field-label">固定触发区间 (软提醒 30k–950k → 硬接管 50k–950k tokens)</label>
+      <label class="field-label" data-i18n="settings.fixedGroupLabel">Fixed Trigger Zone (Soft 30k–950k → Hard 50k–950k tokens)</label>
       <div class="dual-row">
         <div class="slider-row">
-          <span class="slider-tag soft">软提醒</span>
+          <span class="slider-tag soft" data-i18n="settings.softTag">Soft</span>
           <input id="cfg-fixed-soft-range" type="range" min="30000" max="950000" step="5000" value="160000">
           <input id="cfg-fixed-soft-num" type="number" min="30000" max="950000" step="1000" value="160000">
         </div>
         <div class="slider-row">
-          <span class="slider-tag hard">硬接管</span>
+          <span class="slider-tag hard" data-i18n="settings.hardTag">Hard</span>
           <input id="cfg-fixed-range" type="range" min="50000" max="950000" step="5000" value="200000">
           <input id="cfg-fixed-num" type="number" min="50000" max="950000" step="1000" value="200000">
         </div>
       </div>
-      <div class="field-hint" id="cfg-fixed-hint">软提醒 ≈ 160.0k · 硬接管 ≈ 200.0k tokens</div>
+      <div class="field-hint" id="cfg-fixed-hint">Soft ≈ 160.0k · Hard ≈ 200.0k tokens</div>
     </div>
 
-    <div class="preview-box" id="settings-preview">当前模型预计触发阈值：加载中…</div>
+    <div class="preview-box" id="settings-preview" data-i18n="settings.previewLoading">Estimated trigger for active model: loading…</div>
 
     <div class="field">
-      <span class="field-label">交接执行模式</span>
+      <span class="field-label" data-i18n="settings.handoffModeLabel">Handoff Execution Mode</span>
       <div class="radio-group">
         <label class="radio-card">
           <input type="radio" name="cfg-mode" value="continue" checked>
           <span>
-            <span class="radio-title">自动总结并续接新对话 (continue · 默认)</span>
-            <span class="radio-desc">自动生成结构化大总结并创建「原标题 (续N)」新对话继续任务</span>
+            <span class="radio-title" data-i18n="settings.modeContinueTitle">Auto-summarize &amp; open continuation (continue · default)</span>
+            <span class="radio-desc" data-i18n="settings.modeContinueDesc">Writes a structured summary and creates a continuation session automatically</span>
           </span>
         </label>
         <label class="radio-card">
           <input type="radio" name="cfg-mode" value="remind_only">
           <span>
-            <span class="radio-title">仅提示阈值警告 (remind_only)</span>
-            <span class="radio-desc">到达阈值仅提示，不自动建新对话（交由你手动处理）</span>
+            <span class="radio-title" data-i18n="settings.modeRemindTitle">Remind only (remind_only)</span>
+            <span class="radio-desc" data-i18n="settings.modeRemindDesc">Shows threshold notices without auto-creating a new conversation</span>
           </span>
         </label>
       </div>
@@ -821,86 +823,86 @@
     <div class="field">
       <label class="toggle-row">
         <input type="checkbox" id="cfg-handoff-compacted" checked>
-        <span>检测到原生压缩 (compacted) 时立即触发交接兜底</span>
+        <span data-i18n="settings.compactedToggle">Trigger immediate handoff fallback if native compaction (compacted) occurs</span>
       </label>
     </div>
 
     <details class="advanced">
-      <summary>高级参数 (Advanced)</summary>
+      <summary data-i18n="settings.advancedSummary">Advanced</summary>
       <div class="field">
-        <label class="field-label" for="cfg-retrigger">重复触发增量 (retriggerDeltaTokens)</label>
+        <label class="field-label" for="cfg-retrigger" data-i18n="settings.retriggerLabel">Retrigger Delta (retriggerDeltaTokens)</label>
         <input id="cfg-retrigger" type="number" min="1000" step="1000" value="30000">
-        <div class="field-hint">触发一次后，需至少再增加这么多 tokens 才会再次提醒</div>
+        <div class="field-hint" data-i18n="settings.retriggerHint">Additional tokens required before re-triggering hard takeover in the same session</div>
       </div>
       <div class="field">
-        <label class="field-label" for="cfg-min-threshold">最低阈值下限 (minThresholdTokens)</label>
+        <label class="field-label" for="cfg-min-threshold" data-i18n="settings.minThresholdLabel">Minimum Threshold Floor (minThresholdTokens)</label>
         <input id="cfg-min-threshold" type="number" min="10000" step="5000" value="100000">
       </div>
       <div class="field">
-        <label class="field-label" for="cfg-fallback">未知预算回退阈值 (fallbackThresholdTokens)</label>
+        <label class="field-label" for="cfg-fallback" data-i18n="settings.fallbackLabel">Unknown Budget Fallback (fallbackThresholdTokens)</label>
         <input id="cfg-fallback" type="number" min="10000" step="5000" value="230000">
       </div>
       <div class="field" style="margin-bottom:4px">
-        <label class="field-label" for="cfg-overrides">按模型覆写阈值 (modelOverrides JSON)</label>
+        <label class="field-label" for="cfg-overrides" data-i18n="settings.overridesLabel">Per-Model Overrides (modelOverrides JSON)</label>
         <textarea id="cfg-overrides" class="code-area" rows="4" spellcheck="false" placeholder="{}"></textarea>
-        <div class="field-hint">支持单数字或区间对象：{"claude-sonnet": {"soft": 160000, "hard": 200000}}</div>
+        <div class="field-hint" data-i18n="settings.overridesHint">Accepts single number or range object: {"claude-sonnet": {"soft": 160000, "hard": 200000}}</div>
       </div>
     </details>
 
     <div class="actions-bar">
-      <button id="btn-save-config" class="btn-primary">保存设置</button>
+      <button id="btn-save-config" class="btn-primary" data-i18n="settings.saveBtn">Save Settings</button>
       <span id="cfg-status" class="status-msg"></span>
     </div>
   </div>
 
-  <!-- Tab 3: Prompt Editor (never wiped by 3s poll) -->
+  <!-- Tab 4: Prompt Editor (never wiped by 3s poll) -->
   <div id="tab-prompt" class="tab-panel hidden">
     <div class="prompt-scope-card">
       <div class="field" style="margin-bottom:0">
         <div class="prompt-head" style="margin-bottom:4px">
-          <label class="field-label" for="prompt-conv-select" style="margin:0">当前对话链总结模板</label>
-          <span class="badge" id="prompt-conv-scope">加载中…</span>
+          <label class="field-label" for="prompt-conv-select" style="margin:0" data-i18n="prompt.convChainLabel">Chain Summary Template</label>
+          <span class="badge" id="prompt-conv-scope" data-i18n="prompt.loading">Loading…</span>
         </div>
         <select id="prompt-conv-select"></select>
-        <div class="field-hint" id="prompt-conv-hint">一旦指定，后续新建的 (续N) 对话默认沿用此模板；切回“跟随全局默认”则跟随全局设置。</div>
+        <div class="field-hint" id="prompt-conv-hint" data-i18n="prompt.convHintDefault">Once bound, subsequent continuation sessions inherit this template automatically.</div>
       </div>
 
       <div class="field" style="margin-bottom:0">
-        <label class="field-label" for="prompt-global-select" style="margin-bottom:4px">全局默认总结模板</label>
+        <label class="field-label" for="prompt-global-select" style="margin-bottom:4px" data-i18n="prompt.globalLabel">Global Default Template</label>
         <select id="prompt-global-select"></select>
       </div>
     </div>
 
     <div class="field" style="margin-bottom:8px">
       <div class="prompt-head" style="margin-bottom:4px">
-        <label class="field-label" for="prompt-edit-select" style="margin:0">模板库管理与编辑</label>
-        <span class="badge" id="prompt-badge">加载中…</span>
+        <label class="field-label" for="prompt-edit-select" style="margin:0" data-i18n="prompt.libraryLabel">Template Library &amp; Editor</label>
+        <span class="badge" id="prompt-badge" data-i18n="prompt.loading">Loading…</span>
       </div>
       <div class="prompt-row">
         <select id="prompt-edit-select"></select>
-        <button type="button" id="btn-clone-prompt" class="mini-btn" title="基于当前模板创建一份新的自定义副本">+ 复制新建</button>
-        <button type="button" id="btn-delete-prompt" class="mini-btn btn-danger" title="删除当前自定义模板" disabled>删除</button>
+        <button type="button" id="btn-clone-prompt" class="mini-btn" data-i18n="prompt.cloneBtn" data-i18n-title="prompt.cloneBtnTitle" title="Create an editable custom copy based on this template">+ Clone New</button>
+        <button type="button" id="btn-delete-prompt" class="mini-btn btn-danger" data-i18n="prompt.deleteBtn" data-i18n-title="prompt.deleteBtnTitle" title="Delete this custom template" disabled>Delete</button>
       </div>
       <div class="field-hint" id="prompt-path-hint"></div>
     </div>
 
     <div class="prompt-meta-grid">
       <div>
-        <label class="field-label" for="prompt-name-input">模板名称</label>
-        <input id="prompt-name-input" type="text" placeholder="例如：论文调研 / 项目重构">
+        <label class="field-label" for="prompt-name-input" data-i18n="prompt.nameLabel">Template Name</label>
+        <input id="prompt-name-input" type="text" data-i18n-placeholder="prompt.namePlaceholder" placeholder="e.g. Paper Survey / Refactoring">
       </div>
       <div>
-        <label class="field-label" for="prompt-desc-input">适用场景简介</label>
-        <input id="prompt-desc-input" type="text" placeholder="简述用途（可选）">
+        <label class="field-label" for="prompt-desc-input" data-i18n="prompt.descLabel">Scenario Description</label>
+        <input id="prompt-desc-input" type="text" data-i18n-placeholder="prompt.descPlaceholder" placeholder="Optional short note">
       </div>
     </div>
 
-    <textarea id="prompt-editor" class="code-area" rows="13" spellcheck="false" placeholder="正在读取总结模板…"></textarea>
+    <textarea id="prompt-editor" class="code-area" rows="13" spellcheck="false" data-i18n-placeholder="prompt.editorPlaceholder" placeholder="Loading summary template…"></textarea>
     <div class="actions-bar">
-      <button id="btn-save-prompt" class="btn-primary">保存模板</button>
-      <button id="btn-apply-conv" type="button">设为当前链模板</button>
-      <button id="btn-apply-global" type="button">设为全局默认</button>
-      <button id="btn-reset-prompt" class="btn-danger" type="button">恢复内置默认</button>
+      <button id="btn-save-prompt" class="btn-primary" data-i18n="prompt.saveBtn">Save Template</button>
+      <button id="btn-apply-conv" type="button" data-i18n="prompt.applyConvBtn">Use for This Chain</button>
+      <button id="btn-apply-global" type="button" data-i18n="prompt.applyGlobalBtn">Set as Global Default</button>
+      <button id="btn-reset-prompt" class="btn-danger" type="button" data-i18n="prompt.resetBtn">Reset to Built-in</button>
       <span id="prompt-status" class="status-msg"></span>
     </div>
   </div>
@@ -908,6 +910,48 @@
 
 <script>
 (() => {
+  /*__AUTO_HANDOFF_I18N_BOOTSTRAP__*/
+  let uiLang = (window.__AUTO_HANDOFF_I18N__ && window.__AUTO_HANDOFF_I18N__.language) || 'en';
+  let uiDict = (window.__AUTO_HANDOFF_I18N__ && window.__AUTO_HANDOFF_I18N__.dict) || {};
+
+  function t(key, vars = null) {
+    let str = Object.prototype.hasOwnProperty.call(uiDict, key) ? String(uiDict[key]) : String(key);
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        str = str.replaceAll(`{${k}}`, String(v ?? ''));
+      }
+    }
+    return str;
+  }
+
+  function applyStaticI18n() {
+    document.documentElement.lang = uiLang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const key = el.getAttribute('data-i18n');
+      if (key && Object.prototype.hasOwnProperty.call(uiDict, key)) {
+        el.textContent = t(key);
+      }
+    });
+    document.querySelectorAll('[data-i18n-html]').forEach((el) => {
+      const key = el.getAttribute('data-i18n-html');
+      if (key && Object.prototype.hasOwnProperty.call(uiDict, key)) {
+        el.innerHTML = t(key);
+      }
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      const key = el.getAttribute('data-i18n-placeholder');
+      if (key && Object.prototype.hasOwnProperty.call(uiDict, key)) {
+        el.setAttribute('placeholder', t(key));
+      }
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      const key = el.getAttribute('data-i18n-title');
+      if (key && Object.prototype.hasOwnProperty.call(uiDict, key)) {
+        el.setAttribute('title', t(key));
+      }
+    });
+  }
+
   const POLL_MS = 3000;
   const SEGMENT_COLORS = ['var(--c-system)', 'var(--c-user)', 'var(--c-agent)', 'var(--c-tool)', 'var(--c-custom)'];
   const CONVERSATION = { user: 'var(--c-user)', agent: 'var(--c-agent)', tool: 'var(--c-tool)', system_messages: 'var(--c-sysmsg)' };
@@ -948,6 +992,7 @@
   // --- DOM refs ---
   const liveDot = document.getElementById('live-dot');
   const modelNameEl = document.getElementById('model-name');
+  const btnLangToggle = document.getElementById('btn-lang-toggle');
   const btnCopy = document.getElementById('btn-copy');
   const btnHandoff = document.getElementById('btn-handoff');
   const handoffConfirm = document.getElementById('handoff-confirm');
@@ -1030,6 +1075,8 @@
   let editingTemplateId = '';
   let isDraftNewTemplate = false;
 
+  applyStaticI18n();
+
   // --- Tabs ---
   function switchTab(next, preselectId = '') {
     activeTab = next;
@@ -1065,7 +1112,7 @@
     counts.forEach((n, i) => {
       dots += (i === 5 ? '<span class="dot"></span>' : `<span class="dot" style="background:${SEGMENT_COLORS[i]}"></span>`).repeat(n);
     });
-    return `<div class="grid" title="每个圆点代表上下文窗口的 1%">${dots}</div><div class="legend">每点 = 1% 窗口容量</div>`;
+    return `<div class="grid" title="${esc(t('monitor.gridTitle'))}">${dots}</div><div class="legend">${esc(t('monitor.gridLegend'))}</div>`;
   }
 
   function formatThresholdSource(thInfo, r) {
@@ -1082,19 +1129,19 @@
     const budget = Number(thInfo.budget ?? r.request_budget_tokens ?? 0);
     const limit = Number(thInfo.limit ?? r.limit_tokens ?? 0);
     if (src === 'budget_ratio' || src === 'request_budget_tokens') {
-      return `${ratioPct || '比例'} × ${fmtTok(budget)} 预算`;
+      return t('monitor.srcBudget', { ratio: ratioPct || t('monitor.srcRatioDefault'), budget: fmtTok(budget) });
     }
     if (src === 'limit_ratio' || src === 'limit_tokens') {
-      return `${ratioPct || '比例'} × ${fmtTok(limit)} 窗口`;
+      return t('monitor.srcLimit', { ratio: ratioPct || t('monitor.srcRatioDefault'), limit: fmtTok(limit) });
     }
     if (src === 'fixed' || src === 'fixedThresholdTokens') {
-      return '固定 Token 阈值';
+      return t('monitor.srcFixed');
     }
     if (src === 'modelOverride') {
-      return `模型覆写 (${r.model_id || r.model || 'custom'})`;
+      return t('monitor.srcOverride', { model: r.model_id || r.model || 'custom' });
     }
-    if (src === 'env') return '环境变量覆写';
-    if (src === 'fallback') return '回退阈值';
+    if (src === 'env') return t('monitor.srcEnv');
+    if (src === 'fallback') return t('monitor.srcFallback');
     return src;
   }
 
@@ -1125,52 +1172,50 @@
     if (hardTh > 0) {
       if (hasSoftZone) {
         if (used < softTh) {
-          const pctOfSoft = ((used / softTh) * 100).toFixed(1);
-          remText = `距软提醒还剩 ${fmtTok(softTh - used)} (${pctOfSoft}%)`;
+          remText = t('monitor.remToSoft', { rem: fmtTok(softTh - used), pct: ((used / softTh) * 100).toFixed(1) });
         } else if (used < hardTh) {
-          remText = `软提醒区 · 距硬接管还剩 ${fmtTok(hardTh - used)}`;
+          remText = t('monitor.remInSoft', { rem: fmtTok(hardTh - used) });
           remCls += ' warn';
         } else {
-          remText = `已达硬接管线 (+${fmtTok(used - hardTh)})`;
+          remText = t('monitor.remOverHard', { over: fmtTok(used - hardTh) });
           remCls += ' over';
         }
       } else if (used < hardTh) {
-        const pctOfTh = ((used / hardTh) * 100).toFixed(1);
-        remText = `距交接还剩 ${fmtTok(hardTh - used)} (${pctOfTh}%)`;
+        remText = t('monitor.remToSingle', { rem: fmtTok(hardTh - used), pct: ((used / hardTh) * 100).toFixed(1) });
       } else {
-        remText = `已达交接阈值 (+${fmtTok(used - hardTh)})`;
+        remText = t('monitor.remOverSingle', { over: fmtTok(used - hardTh) });
         remCls += ' over';
       }
     }
 
     const srcLabel = formatThresholdSource(thInfo, r);
-    const modeLabel = r.config?.mode === 'remind_only' ? '仅提示' : '自动续接';
+    const modeLabel = r.config?.mode === 'remind_only' ? t('monitor.modeRemind') : t('monitor.modeContinue');
     const trackTitle = hasSoftZone
-      ? `已用 ${fmtTok(used)} / 软提醒 ${fmtTok(softTh)} / 硬接管 ${fmtTok(hardTh)}`
-      : `当前已用 ${fmtTok(used)} / 交接阈值 ${fmtTok(hardTh)}`;
+      ? t('monitor.trackZoneTitle', { used: fmtTok(used), soft: fmtTok(softTh), hard: fmtTok(hardTh) })
+      : t('monitor.trackSingleTitle', { used: fmtTok(used), hard: fmtTok(hardTh) });
     const zoneHtml =
       hasSoftZone && hardPct > softPct
-        ? `<div class="bar-zone" style="left:${softPct.toFixed(2)}%;width:${(hardPct - softPct).toFixed(2)}%" title="自主择机交接区间 ${fmtTok(softTh)} – ${fmtTok(hardTh)}"></div>`
+        ? `<div class="bar-zone" style="left:${softPct.toFixed(2)}%;width:${(hardPct - softPct).toFixed(2)}%" title="${esc(t('monitor.zoneTooltip', { soft: fmtTok(softTh), hard: fmtTok(hardTh) }))}"></div>`
         : '';
 
     return `
       <div class="watermark-card">
         <div class="wm-head">
-          <span class="wm-title">自动交接水位线</span>
+          <span class="wm-title">${esc(t('monitor.watermarkTitle'))}</span>
           <span class="${remCls}">${esc(remText)}</span>
         </div>
         <div class="bar-track" title="${esc(trackTitle)}">
           ${zoneHtml}
           <div class="bar-fill ${fillCls}" style="width:${fillPct.toFixed(2)}%"></div>
-          ${budgetPct > 0 ? `<div class="bar-budget" style="left:${budgetPct.toFixed(2)}%" title="请求预算 ${fmtTok(budget)}"></div>` : ''}
-          ${hasSoftZone && softTh > 0 ? `<div class="bar-marker-soft" style="left:${softPct.toFixed(2)}%" title="软提醒线 ${fmtTok(softTh)}"></div>` : ''}
-          ${hardTh > 0 ? `<div class="bar-marker" style="left:${hardPct.toFixed(2)}%" title="${hasSoftZone ? '硬接管线' : '交接阈值'} ${fmtTok(hardTh)}"></div>` : ''}
+          ${budgetPct > 0 ? `<div class="bar-budget" style="left:${budgetPct.toFixed(2)}%" title="${esc(t('monitor.reqBudgetTooltip', { budget: fmtTok(budget) }))}"></div>` : ''}
+          ${hasSoftZone && softTh > 0 ? `<div class="bar-marker-soft" style="left:${softPct.toFixed(2)}%" title="${esc(t('monitor.softMarkerTooltip', { soft: fmtTok(softTh) }))}"></div>` : ''}
+          ${hardTh > 0 ? `<div class="bar-marker" style="left:${hardPct.toFixed(2)}%" title="${esc(hasSoftZone ? t('monitor.hardMarkerTooltip', { hard: fmtTok(hardTh) }) : t('monitor.singleMarkerTooltip', { hard: fmtTok(hardTh) }))}"></div>` : ''}
         </div>
         <div class="wm-meta">
-          <span>${hasSoftZone ? '区间' : '阈值'}：<strong class="num">${hardTh ? (hasSoftZone ? `${fmtTok(softTh)}–${fmtTok(hardTh)}` : fmtTok(hardTh)) : '—'}</strong>${srcLabel ? ` (${esc(srcLabel)})` : ''}</span>
-          <span>模式：<strong>${esc(modeLabel)}</strong></span>
-          <span>请求预算：<strong class="num">${budget ? fmtTok(budget) : '—'}</strong></span>
-          <span>窗口上限：<strong class="num">${limit ? fmtTok(limit) : '—'}</strong></span>
+          <span>${esc(hasSoftZone ? t('monitor.metaZoneLabel') : t('monitor.metaThresholdLabel'))}<strong class="num">${hardTh ? (hasSoftZone ? `${fmtTok(softTh)}–${fmtTok(hardTh)}` : fmtTok(hardTh)) : '—'}</strong>${srcLabel ? ` (${esc(srcLabel)})` : ''}</span>
+          <span>${esc(t('monitor.metaModeLabel'))}<strong>${esc(modeLabel)}</strong></span>
+          <span>${esc(t('monitor.metaBudgetLabel'))}<strong class="num">${budget ? fmtTok(budget) : '—'}</strong></span>
+          <span>${esc(t('monitor.metaLimitLabel'))}<strong class="num">${limit ? fmtTok(limit) : '—'}</strong></span>
         </div>
       </div>`;
   }
@@ -1233,28 +1278,28 @@
     const pills = c.chain.map((n, idx) => {
       const label = n.title ? esc(n.title) : `#${n.generation ?? idx} ${esc(n.conversationId.slice(0, 8))}`;
       const cls = n.isCurrent ? 'chain-pill current' : 'chain-pill';
-      return `<button type="button" class="${cls}" data-chain-id="${esc(n.conversationId)}" title="点击到历史链中查看/切片：${esc(n.url)}">${label}</button>`;
+      return `<button type="button" class="${cls}" data-chain-id="${esc(n.conversationId)}" title="${esc(t('monitor.chainPillTitle', { url: n.url }))}">${label}</button>`;
     }).join('<span class="dim">→</span>');
-    return `<div class="chain-strip"><div class="chain-strip-head"><span>迭代交接链 (${c.chainLength} 代)</span><button type="button" class="mini-btn" id="btn-open-history">查看/检索旧对话</button></div><div class="chain-pills">${pills}</div></div>`;
+    return `<div class="chain-strip"><div class="chain-strip-head"><span>${esc(t('monitor.chainHeader', { count: c.chainLength }))}</span><button type="button" class="mini-btn" id="btn-open-history">${esc(t('monitor.chainOpenBtn'))}</button></div><div class="chain-pills">${pills}</div></div>`;
   }
 
   function renderMonitor(r) {
     const limit = r.limit_tokens;
     liveDot.classList.add('on');
-    liveDot.title = 'Live';
+    liveDot.title = t('topbar.live');
     modelNameEl.textContent = r.model || 'Unknown Model';
     btnCopy.disabled = !r.text;
     btnHandoff.disabled = !conversationId || sendingHandoff;
 
     const badges = [];
-    if (r.compacted) badges.push('<span class="badge warn" title="检测到原生上下文压缩">Compacted</span>');
-    if (r.estimated) badges.push('<span class="badge est" title="尚未完成本轮响应，Token 为估算值">Estimated</span>');
+    if (r.compacted) badges.push(`<span class="badge warn" title="${esc(t('monitor.badgeCompacted'))}">Compacted</span>`);
+    if (r.estimated) badges.push(`<span class="badge est" title="${esc(t('monitor.badgeEstimated'))}">Estimated</span>`);
     if (r.stateEntry?.handoffAt) {
-      badges.push('<span class="badge info">已交接</span>');
+      badges.push(`<span class="badge info">${esc(t('monitor.badgeHandedOff'))}</span>`);
     } else if (r.stateEntry && typeof r.stateEntry.lastTokens === 'number') {
-      badges.push(`<span class="badge info">已硬触发 @ ${fmtTok(r.stateEntry.lastTokens)}</span>`);
+      badges.push(`<span class="badge info">${esc(t('monitor.badgeHardAt', { tok: fmtTok(r.stateEntry.lastTokens) }))}</span>`);
     } else if (r.stateEntry && typeof r.stateEntry.softLastTokens === 'number') {
-      badges.push(`<span class="badge warn">已软提醒 @ ${fmtTok(r.stateEntry.softLastTokens)}</span>`);
+      badges.push(`<span class="badge warn">${esc(t('monitor.badgeSoftAt', { tok: fmtTok(r.stateEntry.softLastTokens) }))}</span>`);
     }
 
     const updatedLabel = r.updatedAt
@@ -1294,7 +1339,7 @@
     report = null;
     lastJson = '';
     liveDot.classList.remove('on');
-    liveDot.title = 'Idle';
+    liveDot.title = t('topbar.idle');
     modelNameEl.textContent = 'Auto Handoff';
     btnCopy.disabled = true;
     btnHandoff.disabled = true;
@@ -1302,7 +1347,32 @@
     updateSettingsPreview();
   }
 
-  // --- Copy & Handoff actions ---
+  // --- Topbar Language Switch & Copy/Handoff ---
+  btnLangToggle.addEventListener('click', async () => {
+    const nextLang = uiLang === 'zh' ? 'en' : 'zh';
+    btnLangToggle.disabled = true;
+    try {
+      const updatedCfg = await apiJson('/api/config', {
+        method: 'POST',
+        body: JSON.stringify({ language: nextLang }),
+      });
+      const i18nData = await apiJson(`/api/i18n?lang=${encodeURIComponent(updatedCfg.language || nextLang)}`);
+      uiLang = i18nData.language || nextLang;
+      uiDict = i18nData.dict || {};
+      applyStaticI18n();
+      applyConfigToForm(updatedCfg);
+      lastJson = '';
+      await Promise.all([loadPrompt(true), loadChains(), refresh(true)]);
+      const okMsg = t('topbar.langSwitchedOk');
+      setHandoffBanner('ok', okMsg);
+      setTimeout(() => { if (handoffBanner.textContent === okMsg) setHandoffBanner('', ''); }, 2500);
+    } catch (err) {
+      setHandoffBanner('err', t('topbar.langSwitchErr', { err: err.message || err }));
+    } finally {
+      btnLangToggle.disabled = false;
+    }
+  });
+
   btnCopy.addEventListener('click', async () => {
     if (!report || !report.text) return;
     try {
@@ -1315,8 +1385,8 @@
       document.execCommand('copy');
       ta.remove();
     }
-    btnCopy.textContent = 'Copied';
-    setTimeout(() => { btnCopy.textContent = 'Copy as text'; }, 1500);
+    btnCopy.textContent = t('topbar.copied');
+    setTimeout(() => { btnCopy.textContent = t('topbar.copyBtn'); }, 1500);
   });
 
   function setHandoffBanner(type, text) {
@@ -1343,30 +1413,30 @@
     if (!conversationId || sendingHandoff) return;
     if (!window.sidecar || !window.sidecar.agent || typeof window.sidecar.agent.sendMessage !== 'function') {
       handoffConfirm.classList.add('hidden');
-      setHandoffBanner('err', '当前预览环境无 Sidecar Agent 通道，请在 Antigravity 侧边栏中使用。');
+      setHandoffBanner('err', t('confirm.noChannel'));
       return;
     }
     sendingHandoff = true;
     btnHandoff.disabled = true;
     btnHandoffYes.disabled = true;
-    btnHandoffYes.textContent = '发送中…';
+    btnHandoffYes.textContent = t('confirm.sending');
     try {
       await window.sidecar.agent.sendMessage('/handoff', conversationId);
       handoffConfirm.classList.add('hidden');
-      setHandoffBanner('ok', '已发送 /handoff 指令，Agent 将生成大总结并创建续接新对话。');
+      setHandoffBanner('ok', t('confirm.sentOk'));
       setTimeout(() => setHandoffBanner('', ''), 6000);
     } catch (err) {
       handoffConfirm.classList.add('hidden');
-      setHandoffBanner('err', `发送失败：${err.message || err}`);
+      setHandoffBanner('err', t('confirm.sendErr', { err: err.message || err }));
     } finally {
       sendingHandoff = false;
       btnHandoffYes.disabled = false;
-      btnHandoffYes.textContent = '确认发送';
+      btnHandoffYes.textContent = t('confirm.send');
       btnHandoff.disabled = !conversationId || !report;
     }
   });
 
-  // --- Tab 2: Settings logic (isolated from background poll) ---
+  // --- Tab 3: Settings logic ---
   function clampInt(val, min, max, fallback) {
     const n = Math.round(Number(val));
     if (!Number.isFinite(n)) return fallback;
@@ -1393,8 +1463,8 @@
     cfgRatioRange.value = String(hard);
     cfgRatioNum.value = String(hard);
     cfgRatioHint.textContent = soft < hard
-      ? `当前区间 ${soft}%–${hard}%（宽度 ${hard - soft}%）：软线提示收尾，硬线强制接管`
-      : `当前设为单点触发 (${hard}%)：软提醒已关闭`;
+      ? t('settings.ratioHintZone', { soft, hard, width: hard - soft })
+      : t('settings.ratioHintSingle', { hard });
     cfgRatioChips.forEach((c) =>
       c.classList.toggle('active', Number(c.dataset.soft) === soft && Number(c.dataset.hard) === hard)
     );
@@ -1413,8 +1483,8 @@
     cfgFixedRange.value = String(hard);
     cfgFixedNum.value = String(hard);
     cfgFixedHint.textContent = soft < hard
-      ? `软提醒 ≈ ${fmtTok(soft)} · 硬接管 ≈ ${fmtTok(hard)} tokens`
-      : `单点固定阈值 ≈ ${fmtTok(hard)} tokens`;
+      ? t('settings.fixedHintZone', { soft: fmtTok(soft), hard: fmtTok(hard) })
+      : t('settings.fixedHintSingle', { hard: fmtTok(hard) });
     updateSettingsPreview();
   }
 
@@ -1446,9 +1516,9 @@
       const hard = Math.floor(Number(v));
       return { soft: deriveSoftPreview(hard, softRatio, hardRatio), hard };
     };
-    for (const matcher of [(t, nk) => t === nk, (t, nk) => t.includes(nk)]) {
+    for (const matcher of [(t2, nk) => t2 === nk, (t2, nk) => t2.includes(nk)]) {
       for (const [k, v] of entries) {
-        if (targets.some((t) => matcher(t, k.trim().toLowerCase()))) return toPair(v);
+        if (targets.some((t2) => matcher(t2, k.trim().toLowerCase()))) return toPair(v);
       }
     }
     return null;
@@ -1475,7 +1545,7 @@
       const valStr = previewSoft < previewHard
         ? `${fmtTok(previewSoft)} → ${fmtTok(previewHard)} tokens`
         : `${fmtTok(previewHard)} tokens`;
-      settingsPreview.innerHTML = `未打开活跃对话 · 回退阈值：<strong class="num">${valStr}</strong>`;
+      settingsPreview.innerHTML = `${esc(t('settings.previewNoReport'))} <strong class="num">${valStr}</strong>`;
       return;
     }
 
@@ -1484,7 +1554,7 @@
       const valStr = overrideHit.soft < overrideHit.hard
         ? `${fmtTok(overrideHit.soft)} → ${fmtTok(overrideHit.hard)} tokens`
         : `${fmtTok(overrideHit.hard)} tokens`;
-      settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) 命中模型覆写：<strong class="num">${valStr}</strong>`;
+      settingsPreview.innerHTML = `${esc(t('settings.previewOverride', { model: report.model }))} <strong class="num">${valStr}</strong>`;
       return;
     }
 
@@ -1492,7 +1562,7 @@
     const limit = Number(report.limit_tokens) || 0;
     let hardEst = fallbackTh;
     let softEst = deriveSoftPreview(fallbackTh, softRatio, hardRatio);
-    let basis = '回退阈值';
+    let basis = t('settings.previewBasisFallback');
 
     const pctLabel = softRatio < hardRatio
       ? `${Math.round(softRatio * 100)}–${Math.round(hardRatio * 100)}%`
@@ -1501,14 +1571,14 @@
     if (mode === 'fixed') {
       hardEst = fixedHard;
       softEst = fixedSoft;
-      basis = '固定阈值';
+      basis = t('settings.previewBasisFixed');
     } else if (mode === 'limit_ratio') {
       if (limit > 0) {
         hardEst = Math.min(Math.floor(limit), Math.max(minTh, Math.floor(limit * hardRatio)));
         softEst = softRatio < hardRatio
           ? Math.min(hardEst, Math.floor(limit), Math.max(Math.floor(minTh * (softRatio / hardRatio)), Math.floor(limit * softRatio)))
           : hardEst;
-        basis = `${pctLabel} × ${fmtTok(limit)} 窗口上限`;
+        basis = t('settings.previewBasisLimit', { pct: pctLabel, limit: fmtTok(limit) });
       }
     } else {
       if (budget > 0) {
@@ -1517,21 +1587,21 @@
         softEst = softRatio < hardRatio
           ? Math.min(hardEst, Math.max(budget > minTh ? Math.floor(minTh * (softRatio / hardRatio)) : 1, Math.floor(budget * softRatio)))
           : hardEst;
-        basis = `${pctLabel} × ${fmtTok(budget)} 请求预算`;
+        basis = t('settings.previewBasisBudget', { pct: pctLabel, budget: fmtTok(budget) });
       } else if (limit > 0) {
         hardEst = Math.min(Math.floor(limit * hardRatio), fallbackTh);
         softEst = deriveSoftPreview(hardEst, softRatio, hardRatio);
-        basis = `${pctLabel} × ${fmtTok(limit)} 窗口 (无预算回退)`;
+        basis = t('settings.previewBasisLimitFallback', { pct: pctLabel, limit: fmtTok(limit) });
       }
     }
 
-    const spanText = softEst < hardEst
-      ? `区间：<strong class="num">${fmtTok(softEst)} → ${fmtTok(hardEst)} tokens</strong>`
-      : `单点触发：<strong class="num">${fmtTok(hardEst)} tokens</strong>`;
+    const spanHtml = softEst < hardEst
+      ? `${esc(t('settings.previewZone', { model: report.model }))} <strong class="num">${fmtTok(softEst)} → ${fmtTok(hardEst)} tokens</strong>`
+      : `${esc(t('settings.previewSingle', { model: report.model }))} <strong class="num">${fmtTok(hardEst)} tokens</strong>`;
     const budgetWarn = budget > 0 && hardEst > budget
-      ? `<div style="margin-top:4px;color:var(--c-warn)">⚠️ 硬接管线 (${fmtTok(hardEst)}) 高于请求预算 (${fmtTok(budget)})，可能先触发原生压缩</div>`
+      ? `<div style="margin-top:4px;color:var(--c-warn)">${esc(t('settings.previewBudgetWarn', { hard: fmtTok(hardEst), budget: fmtTok(budget) }))}</div>`
       : '';
-    settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) ${spanText} <span class="dim">(${esc(basis)})</span>${budgetWarn}`;
+    settingsPreview.innerHTML = `${spanHtml} <span class="dim">(${esc(basis)})</span>${budgetWarn}`;
   }
 
   function applyConfigToForm(cfg) {
@@ -1609,7 +1679,7 @@
       const cfg = await apiJson('/api/config');
       applyConfigToForm(cfg);
     } catch (err) {
-      setStatus(cfgStatus, 'err', `读取配置失败：${err.message}`);
+      setStatus(cfgStatus, 'err', t('settings.loadErr', { err: err.message }));
     }
   }
 
@@ -1618,10 +1688,10 @@
     try {
       overrides = JSON.parse(cfgOverrides.value.trim() || '{}');
       if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
-        throw new Error('modelOverrides 必须是 JSON 对象');
+        throw new Error(t('settings.overridesObjectErr'));
       }
     } catch (err) {
-      setStatus(cfgStatus, 'err', `JSON 格式错误：${err.message}`);
+      setStatus(cfgStatus, 'err', t('settings.jsonErr', { err: err.message }));
       return;
     }
 
@@ -1645,34 +1715,35 @@
     };
 
     btnSaveConfig.disabled = true;
-    setStatus(cfgStatus, '', '保存中…');
+    setStatus(cfgStatus, '', t('settings.saving'));
     try {
       const updated = await apiJson('/api/config', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       applyConfigToForm(updated);
-      setStatus(cfgStatus, 'ok', '设置已保存 ✓');
+      const savedText = t('settings.savedOk');
+      setStatus(cfgStatus, 'ok', savedText);
       lastJson = '';
       refresh(true);
-      setTimeout(() => { if (cfgStatus.textContent === '设置已保存 ✓') setStatus(cfgStatus, '', ''); }, 2500);
+      setTimeout(() => { if (cfgStatus.textContent === savedText) setStatus(cfgStatus, '', ''); }, 2500);
     } catch (err) {
-      setStatus(cfgStatus, 'err', `保存失败：${err.message}`);
+      setStatus(cfgStatus, 'err', t('settings.saveErr', { err: err.message }));
     } finally {
       btnSaveConfig.disabled = false;
     }
   });
 
-  // --- Tab 3: Prompt editor logic (isolated from background poll) ---
+  // --- Tab 4: Prompt editor logic ---
   function buildTemplateOptionGroups(templates) {
-    const builtins = (templates || []).filter((t) => t.builtin);
-    const customs = (templates || []).filter((t) => !t.builtin);
+    const builtins = (templates || []).filter((tpl) => tpl.builtin);
+    const customs = (templates || []).filter((tpl) => !tpl.builtin);
     let html = '';
     if (builtins.length) {
-      html += `<optgroup label="内置预设">${builtins.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</optgroup>`;
+      html += `<optgroup label="${esc(t('prompt.groupBuiltins'))}">${builtins.map((tpl) => `<option value="${esc(tpl.id)}">${esc(tpl.name)}</option>`).join('')}</optgroup>`;
     }
     if (customs.length) {
-      html += `<optgroup label="我的自定义模板">${customs.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</optgroup>`;
+      html += `<optgroup label="${esc(t('prompt.groupCustoms'))}">${customs.map((tpl) => `<option value="${esc(tpl.id)}">${esc(tpl.name)}</option>`).join('')}</optgroup>`;
     }
     return html;
   }
@@ -1682,18 +1753,18 @@
     isDraftNewTemplate = false;
     editingTemplateId = tpl.id;
     const isBuiltin = Boolean(tpl.builtin);
-    promptBadge.textContent = isBuiltin ? '内置预设（可另存为副本）' : '自定义模板（持久化保存）';
+    promptBadge.textContent = isBuiltin ? t('prompt.badgeBuiltin') : t('prompt.badgeCustom');
     promptBadge.className = isBuiltin ? 'badge' : 'badge info';
     promptBadge.title = tpl.path || '';
     promptPathHint.textContent = tpl.path
-      ? `${isBuiltin ? '只读预设' : '用户模板'} · ${tpl.path.split(/[/\\]/).slice(-2).join('/')}`
+      ? `${isBuiltin ? t('prompt.pathReadonly') : t('prompt.pathUser')} · ${tpl.path.split(/[/\\]/).slice(-2).join('/')}`
       : '';
     promptNameInput.value = tpl.name || '';
     promptDescInput.value = tpl.description || '';
     promptNameInput.readOnly = isBuiltin;
     promptDescInput.readOnly = isBuiltin;
     promptEditor.value = tpl.content || '';
-    btnSavePrompt.textContent = isBuiltin ? '另存为自定义模板' : '保存模板修改';
+    btnSavePrompt.textContent = isBuiltin ? t('prompt.saveAsCopyBtn') : t('prompt.saveChangesBtn');
     btnDeletePrompt.disabled = isBuiltin;
     btnApplyConv.disabled = !conversationId;
   }
@@ -1704,13 +1775,13 @@
     const groupsHtml = buildTemplateOptionGroups(templates);
 
     const globalId = info?.globalTemplateId || 'default';
-    const globalTpl = templates.find((t) => t.id === globalId) || templates[0];
+    const globalTpl = templates.find((tpl) => tpl.id === globalId) || templates[0];
     promptGlobalSelect.innerHTML = groupsHtml;
     if (globalTpl) promptGlobalSelect.value = globalTpl.id;
 
     const convBoundId = info?.conversationTemplateId || '';
-    const globalName = globalTpl ? globalTpl.name : '通用全能版（默认）';
-    promptConvSelect.innerHTML = `<option value="">跟随全局默认（${esc(globalName)}）</option>${groupsHtml}`;
+    const globalName = globalTpl ? globalTpl.name : 'Default';
+    promptConvSelect.innerHTML = `<option value="">${esc(t('prompt.followGlobal', { name: globalName }))}</option>${groupsHtml}`;
     promptConvSelect.disabled = !conversationId;
     if (conversationId && convBoundId) {
       promptConvSelect.value = convBoundId;
@@ -1720,26 +1791,26 @@
 
     const scope = info?.scope || 'default';
     if (!conversationId) {
-      promptConvScope.textContent = '未打开对话';
+      promptConvScope.textContent = t('prompt.scopeNoConv');
       promptConvScope.className = 'badge';
-      promptConvHint.textContent = '打开一个对话后，可单独为其指定或锁定继承某套总结模板。';
+      promptConvHint.textContent = t('prompt.hintNoConv');
     } else if (scope === 'conversation') {
-      promptConvScope.textContent = '本对话已指定';
+      promptConvScope.textContent = t('prompt.scopeConv');
       promptConvScope.className = 'badge info';
-      promptConvHint.textContent = '后续由此对话自动/手动创建的 (续N) 对话将默认沿用此模板。';
+      promptConvHint.textContent = t('prompt.hintConv');
     } else if (scope === 'chain') {
-      promptConvScope.textContent = '继承自父/根对话';
+      promptConvScope.textContent = t('prompt.scopeChain');
       promptConvScope.className = 'badge info';
-      promptConvHint.textContent = `当前继承自上一代对话 (${String(info?.inheritedFrom || '').slice(0, 8)}…) 的模板设置。`;
+      promptConvHint.textContent = t('prompt.hintChain', { id: String(info?.inheritedFrom || '').slice(0, 8) });
     } else {
-      promptConvScope.textContent = '沿用全局默认';
+      promptConvScope.textContent = t('prompt.scopeGlobal');
       promptConvScope.className = 'badge';
-      promptConvHint.textContent = '当前未单独锁定模板，将跟随下方“全局默认总结模板”。';
+      promptConvHint.textContent = t('prompt.hintGlobal');
     }
 
     promptEditSelect.innerHTML = groupsHtml;
     let targetEditId = keepEditorSelection && editingTemplateId ? editingTemplateId : info?.id;
-    let selected = templates.find((t) => t.id === targetEditId) || templates.find((t) => t.id === info?.id) || templates[0];
+    let selected = templates.find((tpl) => tpl.id === targetEditId) || templates.find((tpl) => tpl.id === info?.id) || templates[0];
     if (selected) {
       promptEditSelect.value = selected.id;
       renderPromptEditorSelection(selected);
@@ -1753,34 +1824,35 @@
       const info = await apiJson(`/api/prompt${qs.toString() ? `?${qs}` : ''}`);
       applyPromptInfo(info, keepEditorSelection);
     } catch (err) {
-      setStatus(promptStatus, 'err', `读取模板失败：${err.message}`);
+      setStatus(promptStatus, 'err', t('prompt.loadErr', { err: err.message }));
     }
   }
 
   promptEditSelect.addEventListener('change', () => {
     const templates = loadedPromptInfo?.templates || [];
-    const found = templates.find((t) => t.id === promptEditSelect.value);
+    const found = templates.find((tpl) => tpl.id === promptEditSelect.value);
     if (found) renderPromptEditorSelection(found);
   });
 
   btnClonePrompt.addEventListener('click', () => {
-    const baseName = promptNameInput.value.trim() || '自定义模板';
+    const baseName = promptNameInput.value.trim() || t('prompt.cloneDefaultName');
+    const suffix = t('prompt.cloneSuffix');
     isDraftNewTemplate = true;
     editingTemplateId = '';
-    promptBadge.textContent = '新建自定义模板（未保存）';
+    promptBadge.textContent = t('prompt.cloneBadge');
     promptBadge.className = 'badge warn';
-    promptPathHint.textContent = '将保存至 ~/.gemini/auto-handoff/prompts/';
+    promptPathHint.textContent = t('prompt.clonePathHint');
     promptNameInput.readOnly = false;
     promptDescInput.readOnly = false;
-    promptNameInput.value = baseName.endsWith('副本') ? baseName : `${baseName} (副本)`;
-    promptDescInput.value = promptDescInput.value.trim() || '用户自定义场景模板';
-    btnSavePrompt.textContent = '保存为新自定义模板';
+    promptNameInput.value = baseName.endsWith(suffix) ? baseName : `${baseName} (${suffix})`;
+    promptDescInput.value = promptDescInput.value.trim() || t('prompt.cloneDescDefault');
+    btnSavePrompt.textContent = t('prompt.cloneSaveBtn');
     btnDeletePrompt.disabled = true;
     promptNameInput.focus();
   });
 
   async function selectTemplateScope(scope, templateId, okText) {
-    setStatus(promptStatus, '', '切换中…');
+    setStatus(promptStatus, '', t('prompt.switching'));
     try {
       const updated = await apiJson('/api/prompt/select', {
         method: 'POST',
@@ -1790,37 +1862,37 @@
       setStatus(promptStatus, 'ok', okText);
       setTimeout(() => { if (promptStatus.textContent === okText) setStatus(promptStatus, '', ''); }, 2200);
     } catch (err) {
-      setStatus(promptStatus, 'err', `切换失败：${err.message}`);
+      setStatus(promptStatus, 'err', t('prompt.switchErr', { err: err.message }));
     }
   }
 
   promptConvSelect.addEventListener('change', () => {
     const val = promptConvSelect.value;
-    const msg = val ? '已绑定当前对话链模板 ✓' : '已切回跟随全局默认 ✓';
+    const msg = val ? t('prompt.boundChainOk') : t('prompt.unboundChainOk');
     selectTemplateScope('conversation', val, msg);
   });
 
   promptGlobalSelect.addEventListener('change', () => {
-    selectTemplateScope('global', promptGlobalSelect.value, '已更新全局默认模板 ✓');
+    selectTemplateScope('global', promptGlobalSelect.value, t('prompt.updatedGlobalOk'));
   });
 
   async function saveEditorTemplate({ setAsGlobal = false, setForConversation = false } = {}) {
     const content = promptEditor.value;
     if (!content.trim()) {
-      setStatus(promptStatus, 'err', '模板内容不能为空');
+      setStatus(promptStatus, 'err', t('prompt.emptyContentErr'));
       return;
     }
     const templates = loadedPromptInfo?.templates || [];
-    const currentTpl = templates.find((t) => t.id === editingTemplateId);
+    const currentTpl = templates.find((tpl) => tpl.id === editingTemplateId);
     const isCreatingCopy = isDraftNewTemplate || !currentTpl || currentTpl.builtin;
 
     let name = promptNameInput.value.trim();
     if (isCreatingCopy && (!name || (currentTpl && currentTpl.builtin && name === currentTpl.name))) {
-      name = `${currentTpl?.name || '自定义模板'} (自定义)`;
+      name = `${currentTpl?.name || t('prompt.cloneDefaultName')} (${t('prompt.customSuffix')})`;
     }
 
     btnSavePrompt.disabled = true;
-    setStatus(promptStatus, '', '保存中…');
+    setStatus(promptStatus, '', t('settings.saving'));
     try {
       const updated = await apiJson('/api/prompt', {
         method: 'POST',
@@ -1836,10 +1908,11 @@
       });
       editingTemplateId = updated.savedId || updated.id;
       applyPromptInfo(updated, true);
-      setStatus(promptStatus, 'ok', '模板已保存 ✓');
-      setTimeout(() => { if (promptStatus.textContent === '模板已保存 ✓') setStatus(promptStatus, '', ''); }, 2500);
+      const savedText = t('prompt.savedOk');
+      setStatus(promptStatus, 'ok', savedText);
+      setTimeout(() => { if (promptStatus.textContent === savedText) setStatus(promptStatus, '', ''); }, 2500);
     } catch (err) {
-      setStatus(promptStatus, 'err', `保存失败：${err.message}`);
+      setStatus(promptStatus, 'err', t('prompt.saveErr', { err: err.message }));
     } finally {
       btnSavePrompt.disabled = false;
     }
@@ -1850,28 +1923,28 @@
   btnApplyConv.addEventListener('click', async () => {
     if (!conversationId) return;
     const templates = loadedPromptInfo?.templates || [];
-    const currentTpl = templates.find((t) => t.id === editingTemplateId);
+    const currentTpl = templates.find((tpl) => tpl.id === editingTemplateId);
     if (isDraftNewTemplate || (currentTpl && !currentTpl.builtin && promptEditor.value !== currentTpl.content)) {
       await saveEditorTemplate({ setForConversation: true });
     } else if (editingTemplateId) {
-      await selectTemplateScope('conversation', editingTemplateId, '已设为当前对话链模板 ✓');
+      await selectTemplateScope('conversation', editingTemplateId, t('prompt.boundChainOk'));
     }
   });
 
   btnApplyGlobal.addEventListener('click', async () => {
     const templates = loadedPromptInfo?.templates || [];
-    const currentTpl = templates.find((t) => t.id === editingTemplateId);
+    const currentTpl = templates.find((tpl) => tpl.id === editingTemplateId);
     if (isDraftNewTemplate || (currentTpl && !currentTpl.builtin && promptEditor.value !== currentTpl.content)) {
       await saveEditorTemplate({ setAsGlobal: true });
     } else if (editingTemplateId) {
-      await selectTemplateScope('global', editingTemplateId, '已设为全局默认模板 ✓');
+      await selectTemplateScope('global', editingTemplateId, t('prompt.updatedGlobalOk'));
     }
   });
 
   btnDeletePrompt.addEventListener('click', async () => {
     if (!editingTemplateId) return;
     btnDeletePrompt.disabled = true;
-    setStatus(promptStatus, '', '删除中…');
+    setStatus(promptStatus, '', t('prompt.deleting'));
     try {
       const updated = await apiJson('/api/prompt/delete', {
         method: 'POST',
@@ -1879,17 +1952,18 @@
       });
       editingTemplateId = updated.id;
       applyPromptInfo(updated, false);
-      setStatus(promptStatus, 'ok', '已删除自定义模板 ✓');
-      setTimeout(() => { if (promptStatus.textContent === '已删除自定义模板 ✓') setStatus(promptStatus, '', ''); }, 2200);
+      const okText = t('prompt.deletedOk');
+      setStatus(promptStatus, 'ok', okText);
+      setTimeout(() => { if (promptStatus.textContent === okText) setStatus(promptStatus, '', ''); }, 2200);
     } catch (err) {
-      setStatus(promptStatus, 'err', `删除失败：${err.message}`);
+      setStatus(promptStatus, 'err', t('prompt.deleteErr', { err: err.message }));
       btnDeletePrompt.disabled = false;
     }
   });
 
   btnResetPrompt.addEventListener('click', async () => {
     btnResetPrompt.disabled = true;
-    setStatus(promptStatus, '', '恢复中…');
+    setStatus(promptStatus, '', t('prompt.resetting'));
     try {
       if (conversationId && loadedPromptInfo?.conversationTemplateId) {
         await apiJson('/api/prompt/select', {
@@ -1903,10 +1977,11 @@
       });
       editingTemplateId = 'default';
       applyPromptInfo(updated, true);
-      setStatus(promptStatus, 'ok', '已切回内置默认模板 ✓');
-      setTimeout(() => { if (promptStatus.textContent === '已切回内置默认模板 ✓') setStatus(promptStatus, '', ''); }, 2500);
+      const okText = t('prompt.resetOk');
+      setStatus(promptStatus, 'ok', okText);
+      setTimeout(() => { if (promptStatus.textContent === okText) setStatus(promptStatus, '', ''); }, 2500);
     } catch (err) {
-      setStatus(promptStatus, 'err', `恢复失败：${err.message}`);
+      setStatus(promptStatus, 'err', t('prompt.resetErr', { err: err.message }));
       btnResetPrompt.disabled = false;
     }
   });
@@ -1924,7 +1999,7 @@
       ta.remove();
     }
     if (btn) {
-      btn.textContent = '已复制';
+      btn.textContent = t('topbar.copiedShort');
       setTimeout(() => { btn.textContent = resetText; }, 1400);
     }
   }
@@ -1933,10 +2008,10 @@
     const prevVal = histTargetEl.value;
     const opts = [];
     if (conversationId) {
-      opts.push({ value: `chain:${conversationId}`, label: '当前整条交接链（跨代搜索）' });
-      opts.push({ value: conversationId, label: `当前对话 (${conversationId.slice(0, 8)}…)` });
+      opts.push({ value: `chain:${conversationId}`, label: t('history.optChain') });
+      opts.push({ value: conversationId, label: t('history.optCurrent', { id: conversationId.slice(0, 8) }) });
     }
-    opts.push({ value: 'all', label: '全部已持久化历史链（跨任务搜索）' });
+    opts.push({ value: 'all', label: t('history.optAll') });
 
     const seenIds = new Set(conversationId ? [conversationId] : []);
     const addNode = (n) => {
@@ -1956,27 +2031,32 @@
 
   function renderChainNodes(nodes) {
     return nodes.map((n) => {
-      const title = n.title || `第 ${n.generation ?? n.index ?? 0} 代会话`;
-      const curTag = n.isCurrent ? '<span class="badge">当前</span>' : '';
+      const genNum = n.generation ?? n.index ?? 0;
+      const title = n.title || t('history.genDefaultTitle', { n: genNum });
+      const curTag = n.isCurrent ? `<span class="badge">${esc(t('history.badgeCurrent'))}</span>` : '';
       const digestTag = n.digestExists
-        ? '<span class="badge digest">档案</span>'
+        ? `<span class="badge digest">${esc(t('history.badgeDigest'))}</span>`
         : n.summaryExists
-          ? '<span class="badge">交接包</span>'
+          ? `<span class="badge">${esc(t('history.badgeSummary'))}</span>`
           : '';
-      const trTag = n.transcriptExists ? '<span class="badge info">有日志</span>' : '<span class="badge warn">无日志</span>';
-      const statStr = n.stats?.totalLines ? `${n.stats.totalLines}行/${n.stats.userTurnCount || 0}轮` : '';
+      const trTag = n.transcriptExists
+        ? `<span class="badge info">${esc(t('history.badgeHasLog'))}</span>`
+        : `<span class="badge warn">${esc(t('history.badgeNoLog'))}</span>`;
+      const statStr = n.stats?.totalLines
+        ? t('history.statFmt', { lines: n.stats.totalLines, turns: n.stats.userTurnCount || 0 })
+        : '';
       const timeStr = n.handoffAt || n.createdAt
         ? new Date(n.handoffAt || n.createdAt).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
         : '';
       return `
         <div class="chain-node">
           <div class="chain-node-top">
-            <span><strong>#${n.generation ?? n.index ?? 0}</strong> ${esc(title)} ${curTag} ${digestTag} ${trTag}</span>
+            <span><strong>#${genNum}</strong> ${esc(title)} ${curTag} ${digestTag} ${trTag}</span>
             <div class="chain-node-actions">
-              <button type="button" class="mini-btn" data-copy-link="[${esc(title)}](${esc(n.url)})">复制</button>
-              <button type="button" class="mini-btn" data-view-digest="${esc(n.conversationId)}">档案</button>
-              <button type="button" class="mini-btn" data-view-turns="${esc(n.conversationId)}">时间线</button>
-              <button type="button" class="mini-btn" data-pick-conv="${esc(n.conversationId)}">切片</button>
+              <button type="button" class="mini-btn" data-copy-link="[${esc(title)}](${esc(n.url)})">${esc(t('history.actCopy'))}</button>
+              <button type="button" class="mini-btn" data-view-digest="${esc(n.conversationId)}">${esc(t('history.actDigest'))}</button>
+              <button type="button" class="mini-btn" data-view-turns="${esc(n.conversationId)}">${esc(t('history.actTimeline'))}</button>
+              <button type="button" class="mini-btn" data-pick-conv="${esc(n.conversationId)}">${esc(t('history.actSlice'))}</button>
             </div>
           </div>
           <div class="chain-node-meta">
@@ -2003,8 +2083,8 @@
         blocks.push(`
           <div class="chain-card">
             <div class="chain-card-head">
-              <span>当前对话谱系 (${data.currentChain.chainLength} 代)</span>
-              <button type="button" class="mini-btn" data-chain-digests="${esc(data.currentChain.rootId)}">历程总览</button>
+              <span>${esc(t('history.curChainTitle', { n: data.currentChain.chainLength }))}</span>
+              <button type="button" class="mini-btn" data-chain-digests="${esc(data.currentChain.rootId)}">${esc(t('history.overviewBtn'))}</button>
             </div>
             ${renderChainNodes(data.currentChain.chain)}
           </div>`);
@@ -2020,8 +2100,8 @@
               <div class="chain-card-head">
                 <span>${esc(c.rootTitle)}</span>
                 <div style="display:flex;align-items:center;gap:6px;">
-                  <span class="dim">${c.length} 代</span>
-                  <button type="button" class="mini-btn" data-chain-digests="${esc(c.rootId)}">历程总览</button>
+                  <span class="dim">${esc(t('history.genCountFmt', { n: c.length }))}</span>
+                  <button type="button" class="mini-btn" data-chain-digests="${esc(c.rootId)}">${esc(t('history.overviewBtn'))}</button>
                 </div>
               </div>
               ${renderChainNodes(c.nodes)}
@@ -2030,13 +2110,13 @@
       }
 
       if (!blocks.length) {
-        chainsListEl.innerHTML = '<p class="dim" style="font-size:12px">尚无持久化的交接链记录。完成一次 /handoff 或自动交接后将自动入库。</p>';
+        chainsListEl.innerHTML = `<p class="dim" style="font-size:12px">${esc(t('history.noChains'))}</p>`;
       } else {
         chainsListEl.innerHTML = blocks.join('');
       }
 
       chainsListEl.querySelectorAll('[data-copy-link]').forEach((b) => {
-        b.addEventListener('click', () => copyPlainText(b.dataset.copyLink, b, '复制'));
+        b.addEventListener('click', () => copyPlainText(b.dataset.copyLink, b, t('history.actCopy')));
       });
       chainsListEl.querySelectorAll('[data-chain-digests]').forEach((b) => {
         b.addEventListener('click', () => runTimeline('chain', 'digests', b.dataset.chainDigests));
@@ -2067,7 +2147,7 @@
         });
       });
     } catch (err) {
-      chainsListEl.innerHTML = `<p class="status-msg err">读取历史链失败：${esc(err.message)}</p>`;
+      chainsListEl.innerHTML = `<p class="status-msg err">${esc(t('history.loadChainsErr', { err: err.message }))}</p>`;
     }
   }
 
@@ -2081,10 +2161,10 @@
   async function runTimeline(scope = 'chain', mode = 'digests', explicitConvId = '') {
     const cid = resolveSingleConvId(explicitConvId);
     if (!cid) {
-      setStatus(histSliceStatus, 'err', '请先选择具体对话或链条');
+      setStatus(histSliceStatus, 'err', t('history.selectConvErr'));
       return;
     }
-    setStatus(histSliceStatus, '', '正在加载时间线/档案…');
+    setStatus(histSliceStatus, '', t('history.loadingTimeline'));
     btnHistNext.classList.add('hidden');
     nextSliceStart = null;
     try {
@@ -2096,7 +2176,7 @@
       });
       const res = await apiJson(`/api/history/timeline?${qs}`);
       if (mode === 'turns' && Array.isArray(res.items) && res.items.length > 0) {
-        setStatus(histSearchStatus, 'ok', `已加载 ${res.items.length} 条里程碑（点击条目可直接切片）`);
+        setStatus(histSearchStatus, 'ok', t('history.loadedMilestones', { n: res.items.length }));
         histMatchesEl.innerHTML = res.items.map((item) => `
           <div class="match-item" data-m-conv="${esc(cid)}" data-m-line="${esc(item.line)}">
             <div class="match-meta">
@@ -2114,18 +2194,18 @@
           });
         });
       }
-      setStatus(histSliceStatus, 'ok', `时间线 / 档案已加载 (${(res.text || '').length} 字符)`);
-      histSliceOutEl.textContent = res.text || '（暂无可展示内容）';
+      setStatus(histSliceStatus, 'ok', t('history.loadedTimeline', { chars: (res.text || '').length }));
+      histSliceOutEl.textContent = res.text || t('history.emptyContent');
       histSliceOutEl.classList.remove('hidden');
     } catch (err) {
-      setStatus(histSliceStatus, 'err', `读取失败：${err.message}`);
+      setStatus(histSliceStatus, 'err', t('history.readErr', { err: err.message }));
     }
   }
 
   async function runHistorySearch() {
     const query = histQueryEl.value.trim();
     if (!query) {
-      setStatus(histSearchStatus, 'err', '请输入搜索关键词');
+      setStatus(histSearchStatus, 'err', t('history.enterQueryErr'));
       return;
     }
     const target = histTargetEl.value;
@@ -2139,7 +2219,7 @@
       convId = target.slice(6);
     }
 
-    setStatus(histSearchStatus, '', 'FTS5 检索中…');
+    setStatus(histSearchStatus, '', t('history.searching'));
     histMatchesEl.innerHTML = '';
     try {
       const qs = new URLSearchParams({
@@ -2153,13 +2233,17 @@
       const res = await apiJson(`/api/history/search?${qs}`);
       const matches = res.matches || [];
       if (!matches.length) {
-        setStatus(histSearchStatus, '', `未找到匹配记录 (${res.engine || 'index'})`);
+        setStatus(histSearchStatus, '', t('history.noMatches', { engine: res.engine || 'index' }));
         return;
       }
-      const engineLabel = res.engine === 'sqlite-fts5' ? 'FTS5' : '流式';
-      setStatus(histSearchStatus, 'ok', `命中 ${res.totalMatches ?? matches.length} 条，展示 ${matches.length} 条 (${engineLabel} · 点击可跳转)`);
+      const engineLabel = res.engine === 'sqlite-fts5' ? t('history.engineFts5') : t('history.engineStream');
+      setStatus(
+        histSearchStatus,
+        'ok',
+        t('history.matchSummary', { total: res.totalMatches ?? matches.length, shown: matches.length, engine: engineLabel })
+      );
       histMatchesEl.innerHTML = matches.map((m) => {
-        const badge = m.docKind === 'digest' ? '本代档案' : m.docKind === 'summary' ? '交接包' : m.type;
+        const badge = m.docKind === 'digest' ? t('history.badgeDigest') : m.docKind === 'summary' ? t('history.badgeSummary') : m.type;
         const sec = m.section && (m.docKind === 'digest' || m.docKind === 'summary') ? ` · ${m.section}` : '';
         return `
         <div class="match-item" data-m-conv="${esc(m.conversationId || convId)}" data-m-line="${esc(m.line)}" data-m-kind="${esc(m.docKind || '')}">
@@ -2186,23 +2270,23 @@
         });
       });
     } catch (err) {
-      setStatus(histSearchStatus, 'err', `检索失败：${err.message}`);
+      setStatus(histSearchStatus, 'err', t('history.searchErr', { err: err.message }));
     }
   }
 
   async function runSlice(explicitConvId = '') {
     let target = explicitConvId || histTargetEl.value;
     if (target === 'all') {
-      setStatus(histSliceStatus, 'err', '请先在下拉框选择具体某一代对话再切片');
+      setStatus(histSliceStatus, 'err', t('history.selectSingleErr'));
       return;
     }
     if (target.startsWith('chain:')) target = target.slice(6);
     if (!target) {
-      setStatus(histSliceStatus, 'err', '缺少目标对话 ID');
+      setStatus(histSliceStatus, 'err', t('history.missingConvErr'));
       return;
     }
 
-    setStatus(histSliceStatus, '', '切片读取中…');
+    setStatus(histSliceStatus, '', t('history.slicing'));
     try {
       const qs = new URLSearchParams({
         conversationId: target,
@@ -2213,7 +2297,7 @@
       });
       const res = await apiJson(`/api/history/slice?${qs}`);
       if (!res.exists) {
-        setStatus(histSliceStatus, 'err', '该对话尚无 transcript.jsonl');
+        setStatus(histSliceStatus, 'err', t('history.noTranscript'));
         histSliceOutEl.classList.add('hidden');
         btnHistNext.classList.add('hidden');
         return;
@@ -2223,12 +2307,17 @@
       setStatus(
         histSliceStatus,
         'ok',
-        `已返回 ${res.charCount} 字符 (工具=${res.toolsMode || 'summary'}，跳过 ${res.skippedToolLines}${res.hasMore ? '，还有更多' : ''})`
+        t('history.sliceDone', {
+          chars: res.charCount,
+          tools: res.toolsMode || 'summary',
+          skipped: res.skippedToolLines,
+          more: res.hasMore ? t('history.sliceMore') : '',
+        })
       );
-      histSliceOutEl.textContent = res.text || '（该行范围无匹配内容，可切换工具模式后重试）';
+      histSliceOutEl.textContent = res.text || t('history.sliceEmpty');
       histSliceOutEl.classList.remove('hidden');
     } catch (err) {
-      setStatus(histSliceStatus, 'err', `切片失败：${err.message}`);
+      setStatus(histSliceStatus, 'err', t('history.sliceErr', { err: err.message }));
     }
   }
 
@@ -2254,9 +2343,9 @@
       const qs = new URLSearchParams({ conversationId, workspace });
       const res = await doFetch(`/api/report?${qs}`);
       const data = await res.json();
-      if (data.error === 'no-conversation') return showMonitorMessage('打开一个对话即可查看上下文水位与自动交接状态。');
-      if (data.error === 'no-database') return showMonitorMessage('当前对话尚无保存的上下文数据，请先发送一条消息。');
-      if (data.error) return showMonitorMessage(`读取对话失败：${data.message || data.error}`);
+      if (data.error === 'no-conversation') return showMonitorMessage(t('monitor.noConversation'));
+      if (data.error === 'no-database') return showMonitorMessage(t('monitor.noDatabase'));
+      if (data.error) return showMonitorMessage(t('monitor.loadErr', { err: data.message || data.error }));
 
       const json = JSON.stringify(data);
       if (!force && json === lastJson) return;
@@ -2266,7 +2355,7 @@
       updateSettingsPreview();
     } catch {
       liveDot.classList.remove('on');
-      liveDot.title = '连接中断';
+      liveDot.title = t('topbar.disconnected');
     }
   }
 
@@ -2275,6 +2364,16 @@
   });
 
   async function start() {
+    if (!Object.keys(uiDict).length) {
+      try {
+        const i18nData = await apiJson('/api/i18n');
+        uiLang = i18nData.language || uiLang;
+        uiDict = i18nData.dict || {};
+        applyStaticI18n();
+      } catch {
+        // Keep static English fallback
+      }
+    }
     if (window.sidecar && window.sidecar.getWorkspaceUris) {
       const uris = await window.sidecar.getWorkspaceUris();
       workspace = uris[0] || '';

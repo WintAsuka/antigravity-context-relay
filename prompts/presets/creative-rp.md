@@ -1,33 +1,33 @@
-# 对话交接大总结（创意写作与剧情版）
+# Conversation Handoff Summary (Creative Writing & Roleplay)
 
-> **总结原则（人设与伏笔零丢失）**：面向长篇小说创作、世界观推演、角色扮演或轻量化连续讨论；确保新接手模型拿到总结后的**第一要务是明确整体创作主线总目标与当前停顿场景并直接续写推进**，避免冗余工程模板噪音，优先锁定人设语气、世界观规则、关键信物伏笔与最新停顿场景。
+> **Summarization Principle (Zero Loss of Character Voice & Foreshadowing)**: Tailored for long-form fiction, worldbuilding, roleplay, or lightweight iterative storytelling. Ensure the incoming model's **first priority on arrival is unmistakable: align with the Overall Creative Goal and current scene pause point, and continue writing seamlessly**. Strip engineering noise and lock onto voice, tone, world rules, key tokens/foreshadowing, and the exact pause scene.
 
-## 1. 创作主题与当前幕次
-- **核心设定与主线**：故事/会话的根背景、主线走向与当前所处章节/场景。
-- **角色当前所处位置与时间点**：精确交代当前发生在什么时间、地点、谁在场。
+## 1. Creative Premise & Current Scene
+- **Core Premise & Main Arc**: Foundational setting, overarching plot trajectory, and current chapter/act.
+- **Exact Scene Anchor (Time, Place, Cast)**: Where the scene is right now, who is present, and the immediate physical/emotional situation.
 
-## 2. 用户设定约束与最后输入（完整转载）
-- **创作红线与风格要求**：人称视角、文风基调、篇幅节奏、严禁触碰的内容边界及用户明确指定的格式要求。
-- **最后一次用户输入（完整转载）**：原封不动逐字保留用户触发交接前的最后一句话或剧情指令，保证语气与指令细节丝毫不差。
+## 2. Creative Constraints & Last Input (Verbatim)
+- **Style Guardrails & Hard Boundaries**: POV, prose voice, pacing, forbidden tropes/content, and explicit formatting rules.
+- **Last User Input (Verbatim)**: Exact final user prompt or in-character line preceding handoff so tone and intent carry over intact.
 
-## 3. 人物状态与关系网络
-- 列出当前活跃角色的核心性格标签、对用户的态度/关系变化、当前情绪与未说出口的心理状态。
+## 3. Character States & Relationship Dynamics
+- Active characters' core traits, attitude shifts toward the user/protagonist, immediate emotions, and unspoken motives.
 
-## 4. 已埋伏笔、信物与关键细节锚点
-- 逐项列出不可遗忘的**关键字信物、物品描述、承诺约定、暗线伏笔与专有名词拼写**（保留具体意象与原词，不做笼统概括）。
+## 4. Foreshadowing, Tokens & Anchored Details
+- Concrete **items, promises, secret threads, proper-noun spellings, and sensory motifs** (keep exact phrasing rather than vague summaries).
 
-## 5. 剧情大纲与已演进脉络
-- `[x]` 已完成的关键桥段/事件
-- `[-]` **当前停顿现场**（刚才说到哪句话、谁正在做什么动作）
-- `[ ]` 后续待展开冲突或伏笔回收方向
+## 5. Story Outline & Progression
+- `[x]` Completed beats / scenes
+- `[-]` **Exact Pause Moment** (last line spoken, action mid-flight)
+- `[ ]` Upcoming conflicts or foreshadowing payoffs
 
-## 6. 参考设定文件与回查指引
-- 若关联了外部设定卡、世界书、预设或素材文件，列出精确路径。
-- **回查指引**：严禁整读旧 `transcript*.jsonl`；如新对话需要原样复核某段早期对白、诗词或描写的原文措辞，优先用 `handoff_timeline` / `handoff_search_chain` / `handoff_search` 定位行号，再用 `handoff_slice` 切片取回。
+## 6. Reference Lore Files & Safe Recall Guide
+- Exact paths to character cards, worldbooks, presets, or lore docs if any.
+- **Recall Guide**: Never read full `transcript*.jsonl` files directly; use `handoff_timeline` / `handoff_search_chain` / `handoff_search` + `handoff_slice` if the incoming session needs exact earlier dialogue or phrasing.
 
 <!-- EPISODE_DIGEST -->
-## 本代历程档案（仅归档入库，不注入下一代）
-> **写作说明（约 800–2,000 字）**：此区块由 `handoff.mjs` 自动拆存至 `digests/`，专门记录**这一幕剧情本身发生了什么**：
-- **本代剧情经过**：这一代发生了哪些主要场景、对话与情绪转折。
-- **本代新增信物/设定/伏笔**：这一代新出现的人物、物品细节与约定。
-- **用户在本代的剧情指令与风格微调**：保留用户本代发出的关键引导。
+## Episode Digest (Archived Only — Not Injected Into Next Generation)
+> **Authoring Guide (~800–2,000 words)**: Archived into `digests/` by `handoff.mjs` to capture **what happened in this scene/generation**:
+- **Scene Events**: Major beats, dialogue turns, and emotional shifts in this session.
+- **New Lore / Tokens / Foreshadowing**: Newly introduced characters, items, or commitments.
+- **Creative Guidance & Tone Adjustments**: Key user direction or stylistic feedback from this session.

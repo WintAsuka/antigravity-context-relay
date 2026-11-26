@@ -1,39 +1,39 @@
-# 对话交接大总结（调研与文档写作版）
+# Conversation Handoff Summary (Research & Writing)
 
-> **总结原则（证据链完整传承）**：面向技术调研、方案对比、论文阅读与长篇文档写作；确保新接手模型拿到总结后的**第一要务是明确核心研究/写作总目标并直接沿着大纲与缺口继续推进**，重点保留研究问题、章节大纲、已验证出处链接与正反论据。多代交接时必须完整继承初代核心研究问题与写作规范。
+> **Summarization Principle (Full Evidence-Chain Continuity)**: Tailored for technical research, trade-off analysis, paper reading, and long-form writing. Ensure the incoming model's **first priority on arrival is unmistakable: align with the Core Research/Writing Goal and immediately continue advancing the outline or filling open evidence gaps**. Preserve research questions, outline status, verified source URLs, and arguments pro/con without dropping root constraints across generations.
 
-## 1. 核心研究问题与文档目标
-- **原始研究/写作主题**：最终输出物形态、目标读者、核心论点或评审标准。
-- **当前所处阶段**：处于资料收集、结构设计、初稿撰写还是校对修改阶段。
+## 1. Core Research Questions & Document Goal
+- **Original Research / Writing Objective**: Target deliverable, audience, core thesis, or review criteria.
+- **Current Stage**: Literature/data gathering, outlining, drafting, or editing/fact-checking.
 
-## 2. 用户要求、文风约束与最后输入（完整转载）
-- **格式与方法论约束**：例如引用格式、LaTeX/Markdown 规范、语言风格、禁止臆测或必须提供网页链接等硬要求。
-- **关键审校反馈**：用户在历史轮次中对大纲、视角或结论做出的肯定与纠偏意见。
-- **最后一次用户输入（完整转载）**：原样逐字转载触发交接前最后一条用户输入原文。
+## 2. User Requirements, Style Rules & Last Input (Verbatim)
+- **Formatting & Methodology Rules**: Citation style, Markdown/LaTeX rules, tone/language, strict no-speculation or link-reporting rules.
+- **Key Editorial Feedback**: User affirmations, outline changes, or corrections from prior turns.
+- **Last User Input (Verbatim)**: Exact final user message preceding handoff.
 
-## 3. 报告/文章大纲与成稿进度
-- 完整列出当前确认的章节大纲及逐节状态：
-  - `[x]` 已定稿/已输出章节（附落盘路径）
-  - `[-]` **当前正在撰写或分析的章节**
-  - `[ ]` 待展开章节
+## 3. Outline & Drafting Progress
+- Full confirmed section outline with status markers:
+  - `[x]` Finalized / written sections (with file paths)
+  - `[-]` **Currently drafting / analyzing section**
+  - `[ ]` Remaining sections
 
-## 4. 已确认核心发现与对比结论
-- 分条提炼已完成调研的事实结论、各竞品/文献的核心差异表、已达成共识的观点。
-- **尚未验证或存在分歧的缺口**：标出哪些结论仅来自摘要/二手信息、哪些仍待进一步查证。
+## 4. Verified Findings & Comparative Conclusions
+- Confirmed factual findings, comparison tables, and agreed conclusions.
+- **Unverified Claims & Open Gaps**: Flag findings derived only from abstracts or secondary mentions that still require primary verification.
 
-## 5. 参考文献与已核实出处清单
-- 按条目列出已检索或读取过的全部关键网页链接（完整 URL）、论文/仓库名、本地资料路径及每条来源支撑的具体结论。
+## 5. References & Verified Source Registry
+- Itemized list of inspected URLs, papers/repos, local source paths, and the specific claim each source supports.
 
-## 6. 已排除方向与信息踩坑
-- 记录已排除的误区、不可信来源、搜索无效关键词或本地文档读取限制（如 PDF/超长文本提取方式）。
+## 6. Ruled-Out Leads & Extraction Caveats
+- Disproved assumptions, unreliable sources, ineffective search queries, or large-document extraction notes.
 
-## 7. 中断现场、下一步动作与回查指引
-- **下一步优先级**：说明新对话醒来后最先补充哪部分调研或继续撰写哪一节。
-- **回查指引**：严禁整读旧 `transcript*.jsonl`；需要翻找早期某篇文献摘录或讨论原话时，用 `handoff_timeline` / `handoff_list_chain` / `handoff_search_chain` + `handoff_slice` 定位切片读取。
+## 7. Pause Point, Next Priority & Safe Recall Guide
+- **Next Priority**: Which research gap or section the incoming session should tackle first.
+- **Recall Guide**: Never read full `transcript*.jsonl` files directly; use `handoff_timeline` / `handoff_list_chain` / `handoff_search_chain` + `handoff_slice` to recover earlier excerpts or wording.
 
 <!-- EPISODE_DIGEST -->
-## 本代历程档案（仅归档入库，不注入下一代）
-> **写作说明（约 1,000–3,000 字）**：此区块由 `handoff.mjs` 自动拆存并附加客观行号骨架至 `digests/`，专门记录**这一代调研/写作自身经历了什么**：
-- **本代调研脉络**：检索或精读了哪些资料、得出了什么核心对比发现。
-- **本代写作/修订进展**：本代完成了哪些章节、用户做出了哪些审校与修改意见。
-- **本代排除的误区与存疑点**：验证过程中否决的线索、不可信来源与遗留缺口。
+## Episode Digest (Archived Only — Not Injected Into Next Generation)
+> **Authoring Guide (~1,000–3,000 words)**: Split out and enriched with an objective line skeleton into `digests/` by `handoff.mjs` to record **what happened during this research/writing generation**:
+- **Research Trajectory**: Sources consulted and key comparative findings in this session.
+- **Drafting & Revision Progress**: Sections completed and user editorial feedback received.
+- **Ruled-Out Leads & Open Questions**: Dead-end queries, unreliable sources, and unresolved gaps.

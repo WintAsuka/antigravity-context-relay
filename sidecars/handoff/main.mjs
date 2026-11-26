@@ -15,7 +15,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import { getDataDir, getStatePath, getChainsPath, findTranscriptPaths } from '../../lib/paths.mjs';
-import { readConfig, writeConfig, resolveThreshold } from '../../lib/config.mjs';
+import { readConfig, writeConfig, resolveThreshold, normalizeLanguage } from '../../lib/config.mjs';
+import { getApiErrorMessages, syncStaticLocaleFiles } from '../../lib/i18n.mjs';
 import {
   getActivePromptInfo,
   savePromptTemplate,
@@ -247,11 +248,46 @@ async function buildReport(conversationId, workspaceUri) {
   return result;
 }
 
+function loadUiLocale(lang = 'en') {
+  const code = normalizeLanguage(lang);
+  const candidate = join(HERE, 'locales', `${code}.json`);
+  const fallback = join(HERE, 'locales', 'en.json');
+  for (const filePath of [candidate, fallback]) {
+    try {
+      if (existsSync(filePath)) {
+        return JSON.parse(readFileSync(filePath, 'utf8'));
+      }
+    } catch {
+      // Try next fallback
+    }
+  }
+  return {};
+}
+
 // --- routes -------------------------------------------------------------------
 
-app.page('/', () => new Response(readFileSync(join(HERE, 'index.html'), 'utf8'), {
-  contentType: 'text/html; charset=utf-8',
-}));
+app.page('/', async () => {
+  const cfg = await readConfig();
+  const lang = normalizeLanguage(cfg.language);
+  const dict = loadUiLocale(lang);
+  const htmlLang = lang === 'zh' ? 'zh-CN' : 'en';
+  const payload = JSON.stringify({ language: lang, dict }).replace(/</g, '\\u003c');
+  const html = readFileSync(join(HERE, 'index.html'), 'utf8')
+    .replace(/<html\s+lang="[^"]*"/i, `<html lang="${htmlLang}"`)
+    .replace('/*__AUTO_HANDOFF_I18N_BOOTSTRAP__*/', `window.__AUTO_HANDOFF_I18N__ = ${payload};`);
+  return new Response(html, {
+    contentType: 'text/html; charset=utf-8',
+  });
+});
+
+app.api('/api/i18n', async (data) => {
+  const cfg = await readConfig();
+  const lang = normalizeLanguage(data?.lang || cfg.language);
+  return {
+    language: lang,
+    dict: loadUiLocale(lang),
+  };
+}, 'GET');
 
 app.api('/api/report', async (data) => {
   try {
@@ -267,8 +303,16 @@ app.api('/api/config', async () => {
 
 app.api('/api/config', async (data) => {
   try {
+    const prevCfg = await readConfig();
     const patch = data && typeof data === 'object' ? data : {};
     const updated = await writeConfig(patch);
+    if (prevCfg.language !== updated.language) {
+      try {
+        syncStaticLocaleFiles(PLUGIN_ROOT, updated.language);
+      } catch {
+        // Non-fatal static sync
+      }
+    }
     cache.clear();
     return updated;
   } catch (err) {
@@ -277,11 +321,13 @@ app.api('/api/config', async (data) => {
 }, 'POST');
 
 app.api('/api/prompt', async (data) => {
+  const cfg = await readConfig();
   const conversationId = String(data?.conversationId || '').trim();
-  return await getActivePromptInfo({ conversationId });
+  return await getActivePromptInfo({ conversationId, language: cfg.language });
 }, 'GET');
 
 app.api('/api/prompt', async (data) => {
+  const cfg = await readConfig();
   const content = typeof data?.content === 'string' ? data.content : '';
   if (!content.trim()) {
     return jsonResponse({ error: 'Prompt content cannot be empty.' }, 400);
@@ -302,9 +348,10 @@ app.api('/api/prompt', async (data) => {
         setAsGlobal: Boolean(data?.setAsGlobal),
         conversationId: String(data?.conversationId || '').trim(),
         setForConversation: Boolean(data?.setForConversation),
+        language: cfg.language,
       });
     }
-    return await saveCustomPrompt(content);
+    return await saveCustomPrompt(content, { language: cfg.language });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Failed to save custom prompt.' }, 400);
   }
@@ -312,10 +359,12 @@ app.api('/api/prompt', async (data) => {
 
 app.api('/api/prompt/select', async (data) => {
   try {
+    const cfg = await readConfig();
     return await selectPromptTemplate({
       scope: data?.scope === 'conversation' ? 'conversation' : 'global',
       templateId: String(data?.templateId || '').trim(),
       conversationId: String(data?.conversationId || '').trim(),
+      language: cfg.language,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Failed to select prompt template.' }, 400);
@@ -324,8 +373,10 @@ app.api('/api/prompt/select', async (data) => {
 
 app.api('/api/prompt/delete', async (data) => {
   try {
+    const cfg = await readConfig();
     return await deletePromptTemplate(String(data?.id || '').trim(), {
       conversationId: String(data?.conversationId || '').trim(),
+      language: cfg.language,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Failed to delete prompt template.' }, 400);
@@ -334,8 +385,10 @@ app.api('/api/prompt/delete', async (data) => {
 
 app.api('/api/prompt/reset', async (data) => {
   try {
+    const cfg = await readConfig();
     return await resetCustomPrompt({
       conversationId: String(data?.conversationId || '').trim(),
+      language: cfg.language,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Failed to reset custom prompt.' }, 400);
@@ -343,16 +396,19 @@ app.api('/api/prompt/reset', async (data) => {
 }, 'POST');
 
 app.api('/api/chains', async (data) => {
+  const cfg = await readConfig();
   const convId = String(data?.conversationId || '').trim();
   const currentChain = UUID_RE.test(convId) ? getChainForConversation(convId) : null;
-  const allChains = listAllChains();
+  const allChains = listAllChains({ language: cfg.language });
   return { currentChain, allChains };
 }, 'GET');
 
 app.api('/api/history/search', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   const query = String(data?.query || '').trim();
   if (!query) {
-    return jsonResponse({ error: '请输入搜索关键词' }, 400);
+    return jsonResponse({ error: msgs.enterQuery }, 400);
   }
   const scope = String(data?.scope || 'single').trim();
   const convId = String(data?.conversationId || '').trim();
@@ -370,6 +426,7 @@ app.api('/api/history/search', async (data) => {
         types,
         order,
         maxResults: 20,
+        language: cfg.language,
       });
     }
     if (scope === 'all') {
@@ -381,10 +438,11 @@ app.api('/api/history/search', async (data) => {
         types,
         order,
         maxResults: 20,
+        language: cfg.language,
       });
     }
     if (!UUID_RE.test(convId)) {
-      return jsonResponse({ error: '请选择有效的对话 ID' }, 400);
+      return jsonResponse({ error: msgs.invalidConversationId }, 400);
     }
     return await searchTranscript({
       conversationId: convId,
@@ -394,6 +452,7 @@ app.api('/api/history/search', async (data) => {
       types,
       order,
       limit: 15,
+      language: cfg.language,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Search failed' }, 400);
@@ -401,9 +460,11 @@ app.api('/api/history/search', async (data) => {
 }, 'GET');
 
 app.api('/api/history/timeline', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   const convId = String(data?.conversationId || '').trim();
   if (convId && !UUID_RE.test(convId)) {
-    return jsonResponse({ error: '请选择有效的对话 ID' }, 400);
+    return jsonResponse({ error: msgs.invalidConversationId }, 400);
   }
   try {
     return await timelineHandoff({
@@ -414,6 +475,7 @@ app.api('/api/history/timeline', async (data) => {
       offset: Number(data?.offset) || 0,
       limit: Number(data?.limit) || 40,
       maxChars: Number(data?.maxChars) || 9000,
+      language: cfg.language,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Timeline failed' }, 400);
@@ -421,9 +483,11 @@ app.api('/api/history/timeline', async (data) => {
 }, 'GET');
 
 app.api('/api/history/slice', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   const convId = String(data?.conversationId || '').trim();
   if (!UUID_RE.test(convId)) {
-    return jsonResponse({ error: '请选择有效的对话 ID' }, 400);
+    return jsonResponse({ error: msgs.invalidConversationId }, 400);
   }
   const rawTools = data?.includeTools;
   const includeTools =
@@ -444,6 +508,7 @@ app.api('/api/history/slice', async (data) => {
       includeTools,
       includeThinking: data?.includeThinking === '1' || data?.includeThinking === 'true' || data?.includeThinking === true,
       includeFull: data?.includeFull === '1' || data?.includeFull === 'true' || data?.includeFull === true,
+      language: cfg.language,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Slice failed' }, 400);

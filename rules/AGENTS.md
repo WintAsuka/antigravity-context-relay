@@ -1,19 +1,19 @@
-# Auto Handoff 规则
+# Auto Handoff Rules
 
-1. 当当前对话收到 `[AUTO_HANDOFF_TRIGGERED]` 系统提示时（无论在回合开始、任务中途还是回合收尾触发）：
-   - **立即原地暂停正在进行的原任务**（即使只做到一半，也不继续改代码、跑后续测试或长篇正文），读取并遵循 `handoff` skill（使用本次提示中指定的模板路径，或运行 `scripts/handoff.mjs --resolve-prompt` 获取当前对话链继承/生效的总结模板）。
-   - 将高保真结构化大总结写入当前会话 `scratch/handoff_summary.md`，严格保留用户约束、最后一次用户输入原文、规划大纲、精确文件路径/行号、参考链接与中断待办；并在文末按模板附带 `<!-- EPISODE_DIGEST -->` 区块记录本代自身经历（约 1k–3k 字，脚本会自动拆存归档入库，不会占用下一代首轮上下文）。
-   - 运行提示中给出的 `scripts/handoff.mjs --summary-file "<路径>"`（若用户指定了模板名，附加 `--template "<名称>"`）创建继承原标题并附带 `(续N)` 尾缀的新对话。
-   - 回复用户可点击的新对话链接 `[<新标题>](conversation://<id>)`，提醒切换至新对话继续任务。
-2. 当收到 `[AUTO_HANDOFF_ADVISORY]` 时（处于软提醒区间，默认 80%–90%）：
-   - 不要打断当前正在收尾的原子操作或验证，先干净完成手头小阶段；
-   - 一旦该阶段告一段落或准备开启下一个大步骤前，主动按 `handoff` skill 完成总结、运行 `scripts/handoff.mjs` 并返回新对话链接，不等硬阈值强切。
-3. 当收到 `[AUTO_HANDOFF_REMINDER]` 或 `[AUTO_HANDOFF_SOFT_REMINDER]` 时：不自动建新对话；`[AUTO_HANDOFF_SOFT_REMINDER]` 允许先完成手头子任务收尾再于文末温和提示用户可按需 `/handoff`，`[AUTO_HANDOFF_REMINDER]` 则在回复结尾提醒用户水位已达硬阈值可运行 `/handoff`。
-4. **历史对话回查时机（何时主动翻旧记录，何时不要翻）**：
-   - **主动检索（禁止凭记忆猜测或直接答“未记录”）**：遇到以下任一情况，先用 `auto-handoff` MCP 工具查证再回答：
-     1. 用户追问过往轮次、早期原话、历史决策缘由、曾踩过的坑，或使用“之前 / 上次 / 最开始 / 还记得”等指代；
-     2. 交接大总结对某处细节只做概括，而当前任务需要精确参数、代码片段、报错或约束；
-     3. 当前对话疑因原生压缩（compacted）遗忘早期步骤，可对**当前会话 ID** 调 `handoff_search` 找回压前原文；
-     4. 在普通新开对话中涉及过往项目会话时，无参调 `handoff_list_chain()` / `handoff_timeline()` 列出历史链与各代档案，或 `handoff_search_chain(query=...)` 跨代检索。
-   - **不要优先翻旧对话**：核实当前代码库结构、文件最新内容或命令状态时，以直接读工作区文件 / 跑命令为准；当前上下文已完整给出的信息不重复检索。
-   - **渐进回查漏斗与红线**：`handoff_timeline`（免猜词纵览每代历程档案或查看单代轮次行号骨架）/`handoff_list_chain` → `handoff_search_chain` / `handoff_search`（FTS5 索引优先命中档案，支持 `scope="digests"`、`types="chat_only"`、`order="newest"`）→ `handoff_slice`（窄范围切原文，默认仅工具单行摘要）。**严禁整文件读取旧 `transcript.jsonl` / `transcript_full.jsonl` 全文**。
+1. When the current conversation receives a `[AUTO_HANDOFF_TRIGGERED]` system message (whether mid-turn, mid-task, or at turn end):
+   - **Immediately pause the in-progress task in place** (even if only halfway done; do not continue editing code, running more tests, or writing long prose), read and follow the `handoff` skill (using the template path indicated in the message or running `scripts/handoff.mjs --resolve-prompt` to retrieve the inherited/active summary template).
+   - Write a high-fidelity structured summary into the current session's `scratch/handoff_summary.md`, preserving all user constraints, the verbatim last user input, plan outline, exact file paths/line numbers, reference links, and paused next actions; append an `<!-- EPISODE_DIGEST -->` section (~1k–3k words) recording this generation's own trajectory (automatically extracted and indexed by the script without consuming the next generation's context).
+   - Run `scripts/handoff.mjs --summary-file "<path>"` (pass `--template "<name>"` if specified by the user) to create a new conversation preserving the original title with a `(Part N)` suffix.
+   - Reply to the user with the clickable new conversation link `[<newTitle>](conversation://<id>)` and ask them to switch to the new conversation to continue.
+2. When receiving `[AUTO_HANDOFF_ADVISORY]` (inside the soft advisory interval, default 80%–90%):
+   - Do not interrupt an in-progress atomic edit or verification; finish the current sub-task cleanly first.
+   - As soon as this sub-task wraps up or before starting the next large step, proactively run the `handoff` skill to write the summary, invoke `scripts/handoff.mjs`, and return the continuation link without waiting for hard takeover.
+3. When receiving `[AUTO_HANDOFF_REMINDER]` or `[AUTO_HANDOFF_SOFT_REMINDER]`: do not auto-create a new conversation; `[AUTO_HANDOFF_SOFT_REMINDER]` lets you finish the current sub-task and gently remind the user at the end of your reply that they can run `/handoff`, while `[AUTO_HANDOFF_REMINDER]` instructs you to remind the user at the end of your reply that the hard threshold has been reached and they can run `/handoff`.
+4. **When to recall past conversations (and when not to)**:
+   - **Proactively retrieve (never guess from memory or answer "not recorded")**: In any of these cases, verify via `auto-handoff` MCP tools before answering:
+     1. The user asks about earlier turns, verbatim wording, rationale behind past decisions, dead ends encountered, or refers to "previously / last time / originally / remember when";
+     2. A handoff summary only generalized a detail while the current task needs exact parameters, snippets, errors, or constraints;
+     3. You suspect native compaction (`compacted`) caused early steps in the **current session** to be forgotten — call `handoff_search` on the current session ID to recover pre-compaction lines;
+     4. A brand-new regular conversation touches an earlier project session — call `handoff_list_chain()` / `handoff_timeline()` with no args to inspect chain digests, or `handoff_search_chain(query=...)` across generations.
+   - **When NOT to look up transcripts first**: To verify current codebase structure, latest file contents, or command state, read workspace files directly or run commands; do not duplicate lookups for details already present in current context.
+   - **Progressive recall funnel & guardrail**: `handoff_timeline` (keyword-free overview of per-generation episode digests or turn-level line skeleton) / `handoff_list_chain` -> `handoff_search_chain` / `handoff_search` (FTS5 index prioritizing digests, supporting `scope="digests"`, `types="chat_only"`, `order="newest"`) -> `handoff_slice` (bounded line slices with one-line tool summaries by default). **Never read an entire `transcript.jsonl` / `transcript_full.jsonl` file directly.**
