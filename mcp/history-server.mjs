@@ -8,9 +8,17 @@ import {
   UUID_RE,
   findTranscriptPaths,
   getChainsPath,
+  getDigestPath,
+  getHistoryIndexPath,
   getStatePath,
 } from "../lib/paths.mjs";
 import { getChainForConversation, listAllChains } from "../lib/chains.mjs";
+import { formatCompactToolLine } from "../lib/digest.mjs";
+import {
+  formatCompactSearchText,
+  getHandoffTimeline,
+  searchIndexedNodes,
+} from "../lib/history-index.mjs";
 
 const CONVERSATION_LINK_RE =
   /conversation:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
@@ -108,6 +116,52 @@ function extractSearchFields(record, rawLine) {
   return fields;
 }
 
+function buildSingleNodeMeta(conversationId, preferredAppDir = "", { chainsPath, statePath } = {}) {
+  if (UUID_RE.test(conversationId)) {
+    const chainRes = getChainForConversation(conversationId, preferredAppDir, {
+      chainsPath,
+      statePath,
+    });
+    const found = (chainRes.chain || []).find(
+      (n) => n.conversationId.toLowerCase() === conversationId.toLowerCase()
+    );
+    if (found) return found;
+  }
+  const tr = findTranscriptPaths(conversationId, preferredAppDir);
+  const defaultSummary = tr.brainDir
+    ? path.join(tr.brainDir, "scratch", "handoff_summary.md")
+    : "";
+  const defaultDigest = getDigestPath(conversationId);
+  return {
+    conversationId,
+    url: `conversation://${conversationId}`,
+    title: "",
+    generation: 0,
+    appDir: tr.appDir || preferredAppDir || "antigravity",
+    transcriptPath: tr.exists ? tr.transcriptPath : tr.fullTranscriptPath,
+    fullTranscriptPath: tr.fullTranscriptPath,
+    transcriptExists: Boolean(tr.exists || tr.fullExists),
+    summaryPath: defaultSummary,
+    summaryExists: Boolean(defaultSummary && fs.existsSync(defaultSummary)),
+    digestPath: defaultDigest,
+    digestExists: Boolean(defaultDigest && fs.existsSync(defaultDigest)),
+  };
+}
+
+function resolveIncludeToolsMode(rawVal) {
+  if (rawVal === undefined || rawVal === null || rawVal === "") return "summary";
+  if (rawVal === false || rawVal === "false" || rawVal === "0" || rawVal === "none") return "none";
+  if (rawVal === true || rawVal === "true" || rawVal === "1" || rawVal === "full") return "full";
+  if (String(rawVal).trim().toLowerCase() === "summary") return "summary";
+  return "summary";
+}
+
+function clampText(text, maxLen) {
+  const s = String(text || "");
+  if (s.length <= maxLen) return s;
+  return s.slice(0, Math.max(0, maxLen - 18)) + "\n... [item truncated]";
+}
+
 export async function searchTranscript(args = {}) {
   const conversationId = String(args.conversationId || "").trim();
   const query = String(args.query || "");
@@ -117,28 +171,29 @@ export async function searchTranscript(args = {}) {
   const rawLimit = Number(args.limit);
   const limit = Number.isFinite(rawLimit) && rawLimit > 0
     ? Math.min(25, Math.floor(rawLimit))
-    : 8;
+    : 10;
+  const maxChars = Number.isFinite(Number(args.maxChars)) && Number(args.maxChars) > 0
+    ? Math.min(10000, Math.max(500, Math.floor(Number(args.maxChars))))
+    : 5500;
 
   if (!conversationId) {
     throw new Error("conversationId is required");
   }
-  if (!query) {
+  if (!query.trim()) {
     throw new Error("query is required");
   }
 
-  let regex = null;
-  if (isRegex) {
-    try {
-      regex = new RegExp(query, "i");
-    } catch (err) {
-      throw new Error(`Invalid regular expression: ${err.message}`);
-    }
-  }
-  const queryLower = query.toLowerCase();
-
+  const node = buildSingleNodeMeta(conversationId, preferredAppDir, {
+    chainsPath: args.chainsPath || getChainsPath(),
+    statePath: args.statePath || getStatePath(),
+  });
   const resolved = resolveTranscriptFile(conversationId, includeFull, preferredAppDir);
-  if (!resolved.chosenExists) {
-    return {
+  const hasAnySource = Boolean(
+    resolved.chosenExists || node.digestExists || node.summaryExists
+  );
+
+  if (!hasAnySource) {
+    const emptyOut = {
       conversationId,
       query,
       isRegex,
@@ -151,95 +206,64 @@ export async function searchTranscript(args = {}) {
       truncated: false,
       matches: [],
     };
+    emptyOut.compactText = formatCompactSearchText(emptyOut, maxChars);
+    return emptyOut;
   }
 
-  const matches = [];
+  const indexed = await searchIndexedNodes({
+    nodes: [node],
+    query,
+    isRegex,
+    includeFull,
+    scope: args.scope || "all",
+    types: args.types || null,
+    order: args.order || "",
+    reverse: Boolean(args.reverse),
+    limitPerConv: limit,
+    maxResults: limit,
+    dbPath: args.dbPath || getHistoryIndexPath(),
+  });
+
   let totalLines = 0;
-  let totalMatches = 0;
-
-  const stream = fs.createReadStream(resolved.chosenPath, { encoding: "utf8" });
-  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
-  try {
-    for await (const line of rl) {
-      totalLines++;
-      if (!line || !line.trim()) continue;
-
-      let rec = null;
-      try {
-        rec = JSON.parse(line);
-      } catch {
-        rec = null;
-      }
-
-      const fields = extractSearchFields(rec, line);
-      let matched = null;
-      for (const { field, text } of fields) {
-        if (regex) {
-          regex.lastIndex = 0;
-          const m = regex.exec(text);
-          if (m) {
-            matched = {
-              field,
-              text,
-              index: m.index,
-              length: Math.max(1, m[0].length),
-            };
-            break;
-          }
-        } else {
-          const idx = text.toLowerCase().indexOf(queryLower);
-          if (idx !== -1) {
-            matched = {
-              field,
-              text,
-              index: idx,
-              length: query.length,
-            };
-            break;
-          }
-        }
-      }
-
-      if (!matched) continue;
-      totalMatches++;
-      if (matches.length < limit) {
-        matches.push({
-          line: totalLines,
-          step_index: rec && rec.step_index !== undefined ? rec.step_index : null,
-          type: rec?.type || "UNKNOWN",
-          source: rec?.source || "UNKNOWN",
-          created_at: rec?.created_at || "",
-          matched_field: matched.field,
-          excerpt: buildExcerpt(matched.text, matched.index, matched.length, 450),
-        });
-      }
+  if (resolved.chosenExists) {
+    try {
+      const content = fs.readFileSync(resolved.chosenPath, "utf8");
+      totalLines = content ? content.split(/\r?\n/).filter((l) => l.length > 0).length : 0;
+    } catch {
+      totalLines = 0;
     }
-  } finally {
-    rl.close();
-    stream.destroy();
   }
 
-  return {
+  const out = {
     conversationId,
     query,
     isRegex,
     includeFull,
+    engine: indexed.engine,
+    scope: indexed.scope,
+    order: indexed.order,
     transcriptPath: resolved.chosenPath,
-    exists: true,
+    exists: resolved.chosenExists || node.digestExists || node.summaryExists,
     limit,
     totalLines,
-    totalMatches,
-    truncated: totalMatches > matches.length,
-    matches,
+    totalMatches: indexed.totalMatches,
+    truncated: indexed.truncated,
+    matches: indexed.matches,
   };
+  out.compactText = formatCompactSearchText(out, maxChars);
+  return out;
 }
 
-function formatSliceRecord(lineNumber, rec, rawLine, { includeTools, includeThinking }) {
+function formatSliceRecord(
+  lineNumber,
+  rec,
+  rawLine,
+  { toolsMode, includeThinking, maxItemChars }
+) {
   if (!rec || typeof rec !== "object") {
     return {
       skipAsTool: false,
-      formatted: `[L${lineNumber} | RAW | UNKNOWN | ]\n${rawLine}`,
+      formatted: `[L${lineNumber} | RAW | UNKNOWN | ]\n${clampText(rawLine, maxItemChars)}`,
     };
   }
 
@@ -247,35 +271,43 @@ function formatSliceRecord(lineNumber, rec, rawLine, { includeTools, includeThin
   const source = String(rec.source || "UNKNOWN");
   const createdAt = String(rec.created_at || "");
 
-  if (!includeTools && !NON_TOOL_STEP_TYPES.has(type)) {
-    return { skipAsTool: true, formatted: "" };
+  if (!NON_TOOL_STEP_TYPES.has(type)) {
+    if (toolsMode === "none") {
+      return { skipAsTool: true, formatted: "" };
+    }
+    if (toolsMode === "summary") {
+      return {
+        skipAsTool: false,
+        formatted: formatCompactToolLine(rec, lineNumber),
+      };
+    }
   }
 
   const parts = [`[L${lineNumber} | ${type} | ${source} | ${createdAt}]`];
   if (typeof rec.content === "string" && rec.content) {
-    parts.push(rec.content);
+    parts.push(clampText(rec.content, maxItemChars));
   }
   if (includeThinking && typeof rec.thinking === "string" && rec.thinking) {
-    parts.push(`[thinking]\n${rec.thinking}`);
+    parts.push(`[thinking]\n${clampText(rec.thinking, maxItemChars)}`);
   }
-  if (includeTools && rec.tool_calls !== undefined && rec.tool_calls !== null) {
+  if (toolsMode === "full" && rec.tool_calls !== undefined && rec.tool_calls !== null) {
     const tcText =
       typeof rec.tool_calls === "string"
         ? rec.tool_calls
         : JSON.stringify(rec.tool_calls);
-    if (tcText) parts.push(`[tool_calls]\n${tcText}`);
+    if (tcText) parts.push(`[tool_calls]\n${clampText(tcText, maxItemChars)}`);
   }
-  if (includeTools && rec.tool_outputs !== undefined && rec.tool_outputs !== null) {
+  if (toolsMode === "full" && rec.tool_outputs !== undefined && rec.tool_outputs !== null) {
     const toText =
       typeof rec.tool_outputs === "string"
         ? rec.tool_outputs
         : JSON.stringify(rec.tool_outputs);
-    if (toText) parts.push(`[tool_outputs]\n${toText}`);
+    if (toText) parts.push(`[tool_outputs]\n${clampText(toText, maxItemChars)}`);
   }
   if (rec.error !== undefined && rec.error !== null) {
     const errText =
       typeof rec.error === "string" ? rec.error : JSON.stringify(rec.error);
-    if (errText) parts.push(`[error]\n${errText}`);
+    if (errText) parts.push(`[error]\n${clampText(errText, maxItemChars)}`);
   }
 
   return { skipAsTool: false, formatted: parts.join("\n") };
@@ -302,9 +334,15 @@ export async function sliceTranscript(args = {}) {
   const maxChars =
     Number.isFinite(rawMaxChars) && rawMaxChars > 0
       ? Math.min(12000, Math.max(100, Math.floor(rawMaxChars)))
-      : 4000;
+      : 4500;
 
-  const includeTools = Boolean(args.includeTools);
+  const rawMaxItem = Number(args.maxItemChars);
+  const maxItemChars =
+    Number.isFinite(rawMaxItem) && rawMaxItem > 0
+      ? Math.min(8000, Math.max(200, Math.floor(rawMaxItem)))
+      : 1500;
+
+  const toolsMode = resolveIncludeToolsMode(args.includeTools);
   const includeThinking = Boolean(args.includeThinking);
   const includeFull = Boolean(args.includeFull);
   const preferredAppDir = String(args.appDir || "").trim();
@@ -319,11 +357,13 @@ export async function sliceTranscript(args = {}) {
       endLine: Number.isFinite(endLine) ? endLine : null,
       lastIncludedLine: null,
       maxChars,
+      toolsMode,
       charCount: 0,
       hasMore: false,
       nextStartLine: null,
       skippedToolLines: 0,
       text: "",
+      compactText: `未找到对话 ${conversationId} 的转录文件。`,
     };
   }
 
@@ -358,8 +398,9 @@ export async function sliceTranscript(args = {}) {
       }
 
       const { skipAsTool, formatted } = formatSliceRecord(lineNumber, rec, line, {
-        includeTools,
+        toolsMode,
         includeThinking,
+        maxItemChars,
       });
 
       if (skipAsTool) {
@@ -398,6 +439,18 @@ export async function sliceTranscript(args = {}) {
   }
 
   const text = blocks.join("\n\n");
+  const rangeLabel = lastIncludedLine
+    ? `L${startLine}–L${lastIncludedLine}`
+    : `L${startLine}`;
+  const tailNote = hasMore && nextStartLine
+    ? `\n\n> 还有更多内容，下一页可传 \`startLine: ${nextStartLine}\`。`
+    : "";
+  const compactText = [
+    `📄 **切片 ${rangeLabel}** (\`${conversationId.slice(0, 8)}\` · tools=${toolsMode}${skippedToolLines ? ` · 跳过 ${skippedToolLines} 条工具行` : ""})`,
+    "",
+    text || "（指定范围内无匹配非空记录）",
+  ].join("\n") + tailNote;
+
   return {
     conversationId,
     transcriptPath: resolved.chosenPath,
@@ -406,11 +459,13 @@ export async function sliceTranscript(args = {}) {
     endLine: Number.isFinite(endLine) ? endLine : null,
     lastIncludedLine,
     maxChars,
+    toolsMode,
     charCount: text.length,
     hasMore,
     nextStartLine,
     skippedToolLines,
     text,
+    compactText,
   };
 }
 
@@ -537,23 +592,118 @@ async function inspectConversationNode(cid, state, preferredAppDir) {
   };
 }
 
+function formatCompactChainText(chainData, maxChars = 5500) {
+  if (Array.isArray(chainData?.chains)) {
+    const lines = [`📚 **持久化交接链列表**（共 ${chainData.totalChains} 条链，${chainData.totalNodes} 个节点）`];
+    if (chainData.chains.length === 0) {
+      lines.push("", "（暂无交接链记录）");
+      return lines.join("\n");
+    }
+    for (const c of chainData.chains) {
+      lines.push(`\n### ${c.rootTitle || "未命名对话链"} (${c.length} 代 · root \`${String(c.rootId || "").slice(0, 8)}\`)`);
+      for (const n of c.nodes || []) {
+        const flags = [n.digestExists ? "档案" : "", n.summaryExists ? "交接包" : ""].filter(Boolean).join("/");
+        const statStr = n.stats?.totalLines ? `${n.stats.totalLines}行` : "";
+        const meta = [n.model || n.modelId, statStr, flags].filter(Boolean).join(" · ");
+        lines.push(`- [第${n.generation ?? n.index ?? 0}代] ${n.title || "未命名"} (\`${n.conversationId}\`)${meta ? ` — ${meta}` : ""}`);
+      }
+      if (lines.join("\n").length > maxChars - 120) break;
+    }
+    return lines.join("\n").slice(0, maxChars);
+  }
+
+  const chain = chainData?.chain || [];
+  const lines = [`📚 **对话交接谱系**（共 ${chain.length} 代 · root \`${String(chainData?.rootId || "").slice(0, 8)}\`）`];
+  for (const n of chain) {
+    const cur = n.isCurrent ? " **[当前]**" : "";
+    const flags = [n.digestExists ? "有档案" : "", n.summaryExists ? "有交接包" : ""].filter(Boolean).join("/");
+    const statStr = n.stats?.totalLines ? `${n.stats.totalLines}行/${n.stats.userTurnCount || 0}轮` : "";
+    const meta = [n.model || n.modelId, statStr, flags].filter(Boolean).join(" · ");
+    lines.push(`- [第${n.generation ?? n.index ?? 0}代]${cur} ${n.title || "未命名"} (\`${n.conversationId}\`)${meta ? ` — ${meta}` : ""}`);
+  }
+  return lines.join("\n").slice(0, maxChars);
+}
+
 export async function listHandoffChain(args = {}) {
   const conversationId = String(args.conversationId || "").trim();
   const preferredAppDir = String(args.appDir || "").trim();
   const chainsPath = args.chainsPath || getChainsPath();
   const statePath = args.statePath || getStatePath();
 
+  let data;
   if (!conversationId) {
-    return listAllChains({ preferredAppDir, chainsPath, statePath });
+    data = listAllChains({ preferredAppDir, chainsPath, statePath });
+  } else {
+    if (!UUID_RE.test(conversationId)) {
+      throw new Error(`Invalid conversationId UUID: ${conversationId}`);
+    }
+    data = getChainForConversation(conversationId, preferredAppDir, {
+      chainsPath,
+      statePath,
+    });
+  }
+  return {
+    ...data,
+    compactText: formatCompactChainText(data),
+  };
+}
+
+export async function timelineHandoff(args = {}) {
+  const conversationId = String(args.conversationId || "").trim();
+  const preferredAppDir = String(args.appDir || "").trim();
+  const chainsPath = args.chainsPath || getChainsPath();
+  const statePath = args.statePath || getStatePath();
+  const scope = String(args.scope || "chain").trim().toLowerCase() === "single" ? "single" : "chain";
+  const mode = String(args.mode || "").trim().toLowerCase();
+  const reverse = Boolean(args.reverse);
+  const offset = Number(args.offset) || 0;
+  const limit = Number(args.limit) || 25;
+  const maxChars = Number.isFinite(Number(args.maxChars)) && Number(args.maxChars) > 0
+    ? Math.min(10000, Math.max(500, Math.floor(Number(args.maxChars))))
+    : 5500;
+
+  if (!conversationId) {
+    const allRes = listAllChains({ preferredAppDir, chainsPath, statePath });
+    const text = formatCompactChainText(allRes, maxChars);
+    return {
+      scope: "all",
+      mode: "chains",
+      ...allRes,
+      text,
+      compactText: text,
+    };
   }
   if (!UUID_RE.test(conversationId)) {
     throw new Error(`Invalid conversationId UUID: ${conversationId}`);
   }
 
-  return getChainForConversation(conversationId, preferredAppDir, {
+  const chainRes = getChainForConversation(conversationId, preferredAppDir, {
     chainsPath,
     statePath,
   });
+  let nodes = chainRes.chain || [];
+  let targetNode = nodes.find(
+    (n) => n.conversationId.toLowerCase() === conversationId.toLowerCase()
+  );
+  if (!targetNode) {
+    targetNode = buildSingleNodeMeta(conversationId, preferredAppDir, { chainsPath, statePath });
+    if (nodes.length === 0) nodes = [targetNode];
+  }
+
+  const tl = await getHandoffTimeline({
+    nodes,
+    targetNode,
+    scope,
+    mode,
+    reverse,
+    offset,
+    limit,
+    maxChars,
+  });
+  return {
+    ...tl,
+    compactText: tl.text,
+  };
 }
 
 export async function searchHandoffChain(args = {}) {
@@ -565,7 +715,7 @@ export async function searchHandoffChain(args = {}) {
   const chainsPath = args.chainsPath || getChainsPath();
   const statePath = args.statePath || getStatePath();
 
-  if (!query) {
+  if (!query.trim()) {
     throw new Error("query is required and must be non-empty");
   }
 
@@ -581,6 +731,10 @@ export async function searchHandoffChain(args = {}) {
       ? Math.min(30, Math.floor(rawMaxResults))
       : 15;
 
+  const maxChars = Number.isFinite(Number(args.maxChars)) && Number(args.maxChars) > 0
+    ? Math.min(10000, Math.max(500, Math.floor(Number(args.maxChars))))
+    : 5500;
+
   let targetNodes = [];
   if (conversationId && conversationId !== "*" && conversationId.toLowerCase() !== "all") {
     if (!UUID_RE.test(conversationId)) {
@@ -590,47 +744,44 @@ export async function searchHandoffChain(args = {}) {
       chainsPath,
       statePath,
     });
-    targetNodes = chainRes.chain;
+    targetNodes = chainRes.chain || [];
+    if (targetNodes.length === 0) {
+      targetNodes = [buildSingleNodeMeta(conversationId, preferredAppDir, { chainsPath, statePath })];
+    }
   } else {
     const allRes = listAllChains({ preferredAppDir, chainsPath, statePath });
     targetNodes = allRes.chains.flatMap((c) => c.nodes);
   }
 
-  const results = [];
-  let searchedConversations = 0;
-
-  for (const node of targetNodes) {
-    if (results.length >= maxResults) break;
-    if (!node.transcriptExists) continue;
-    searchedConversations++;
-    const searchOut = await searchTranscript({
-      conversationId: node.conversationId,
-      query,
-      isRegex,
-      includeFull,
-      appDir: node.appDir || preferredAppDir,
-      limit: Math.min(limitPerConv, maxResults - results.length),
-    });
-    for (const m of searchOut.matches) {
-      results.push({
-        conversationId: node.conversationId,
-        url: node.url || `conversation://${node.conversationId}`,
-        title: node.title || "",
-        generation: node.generation ?? node.index ?? 0,
-        ...m,
-      });
-      if (results.length >= maxResults) break;
-    }
-  }
-
-  return {
-    scope: conversationId && conversationId !== "*" ? conversationId : "all",
+  const indexed = await searchIndexedNodes({
+    nodes: targetNodes,
     query,
-    searchedConversations,
+    isRegex,
+    includeFull,
+    scope: args.scope || "all",
+    types: args.types || null,
+    order: args.order || "",
+    reverse: Boolean(args.reverse),
+    limitPerConv,
+    maxResults,
+    dbPath: args.dbPath || getHistoryIndexPath(),
+  });
+
+  const out = {
+    scope: conversationId && conversationId !== "*" ? conversationId : "all",
+    searchScope: indexed.scope,
+    order: indexed.order,
+    engine: indexed.engine,
+    query,
+    searchedConversations: indexed.searchedConversations,
     totalNodesInScope: targetNodes.length,
-    totalReturned: results.length,
-    matches: results,
+    totalMatches: indexed.totalMatches,
+    totalReturned: indexed.totalReturned,
+    truncated: indexed.truncated,
+    matches: indexed.matches,
   };
+  out.compactText = formatCompactSearchText(out, maxChars);
+  return out;
 }
 
 // --- MCP JSON-RPC 2.0 Server -------------------------------------------------
@@ -638,14 +789,59 @@ export async function searchHandoffChain(args = {}) {
 export const SERVER_INSTRUCTIONS = [
   "Use auto-handoff transcript tools instead of guessing whenever the user asks about earlier turns/sessions, a handoff summary omits needed specifics, or the current conversation suffered native compaction.",
   "Do NOT search transcripts for current repository code or file state—read workspace files directly.",
-  "Follow the 3-step funnel: 1) handoff_list_chain (omit conversationId to list all chains, or pass current/parent id to inspect lineage); 2) handoff_search_chain (cross-generation) or handoff_search (single conversation; set includeFull=true if tool args/outputs are missing); 3) handoff_slice on narrow line ranges.",
+  "Recommended progressive funnel: 1) handoff_timeline (browse per-generation episode digests across a chain without guessing keywords, or view a session's turn skeleton) or handoff_list_chain; 2) handoff_search_chain / handoff_search (FTS5-indexed across digests, summaries, and transcripts, supporting scope='digests'|'all', types='chat_only', order='newest'); 3) handoff_slice on narrow line ranges.",
 ].join(" ");
 
 export const TOOL_DEFINITIONS = [
   {
+    name: "handoff_timeline",
+    description:
+      "Browse per-generation episode digests across a handoff chain (scope='chain', mode='digests'), inspect a single session's objective turn skeleton with exact line numbers (scope='single', mode='turns'), or read a full generation digest (mode='digest') without needing to guess keywords first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversationId: {
+          type: "string",
+          description: "Target conversation UUID (or any UUID in the chain). Omit to list all stored chains.",
+        },
+        scope: {
+          type: "string",
+          enum: ["chain", "single"],
+          description: "Browse the full handoff chain ('chain', default) or a single conversation ('single').",
+        },
+        mode: {
+          type: "string",
+          enum: ["digests", "turns", "digest"],
+          description: "'digests': chain overview of episode archives; 'turns': single-session user turns & milestone line numbers; 'digest': full episode archive text.",
+        },
+        reverse: {
+          type: "boolean",
+          description: "List newest generations/turns first (default: false).",
+        },
+        offset: {
+          type: "integer",
+          description: "Pagination offset for turns or digest text (default: 0).",
+        },
+        limit: {
+          type: "integer",
+          description: "Max items for turns mode (default: 25, max: 80).",
+        },
+        maxChars: {
+          type: "integer",
+          description: "Max output characters (default: 5500).",
+        },
+        format: {
+          type: "string",
+          enum: ["compact", "json"],
+          description: "Output format: 'compact' Markdown (default, avoids truncation) or 'json'.",
+        },
+      },
+    },
+  },
+  {
     name: "handoff_search",
     description:
-      "Search a single conversation's transcript.jsonl (or transcript_full.jsonl with includeFull=true) by substring or regex without loading the whole file into context. Use when recovering details omitted from a handoff summary or dropped by native compaction in the current conversation; do not use for current workspace code state (read files directly). Returns line numbers and focused excerpts.",
+      "Search a single conversation (its episode digest, handoff summary, and transcript) via incremental SQLite FTS5 + weighted ranking without loading the whole file. Supports multi-term AND queries, type filtering (e.g. types='chat_only'), newest-first ordering, and compact anti-bloat output.",
     inputSchema: {
       type: "object",
       properties: {
@@ -655,7 +851,21 @@ export const TOOL_DEFINITIONS = [
         },
         query: {
           type: "string",
-          description: "Search string or regular expression pattern.",
+          description: "Search keywords (space-separated AND terms) or regex when isRegex=true.",
+        },
+        scope: {
+          type: "string",
+          enum: ["all", "digests", "transcript"],
+          description: "Where to search: 'all' (default), 'digests' (archives + summaries only), or 'transcript'.",
+        },
+        types: {
+          type: "string",
+          description: "Filter step types: 'chat_only' (USER_INPUT, PLANNER_RESPONSE, CHECKPOINT, ERROR_MESSAGE) or comma-separated list.",
+        },
+        order: {
+          type: "string",
+          enum: ["relevance", "newest", "oldest"],
+          description: "Result ordering: 'relevance' (default, digests/chat boosted), 'newest', or 'oldest'.",
         },
         isRegex: {
           type: "boolean",
@@ -663,11 +873,20 @@ export const TOOL_DEFINITIONS = [
         },
         limit: {
           type: "integer",
-          description: "Maximum number of matches to return (default: 8, max: 25).",
+          description: "Maximum number of matches to return (default: 10, max: 25).",
+        },
+        maxChars: {
+          type: "integer",
+          description: "Max compact output characters (default: 5500).",
         },
         includeFull: {
           type: "boolean",
           description: "Search transcript_full.jsonl instead of transcript.jsonl when available (default: false).",
+        },
+        format: {
+          type: "string",
+          enum: ["compact", "json"],
+          description: "Output format: 'compact' Markdown (default) or 'json'.",
         },
       },
       required: ["conversationId", "query"],
@@ -676,7 +895,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "handoff_slice",
     description:
-      "Read a bounded, formatted line range from a conversation's transcript.jsonl after locating lines via handoff_search or handoff_search_chain, with strict maxChars truncation and pagination hints.",
+      "Read a bounded line range from a conversation's transcript.jsonl after locating line numbers. Tool steps default to compact one-line summaries (includeTools='summary') and per-item truncation prevents huge dumps from exhausting maxChars.",
     inputSchema: {
       type: "object",
       properties: {
@@ -694,11 +913,16 @@ export const TOOL_DEFINITIONS = [
         },
         maxChars: {
           type: "integer",
-          description: "Maximum output character budget (default: 4000, max: 12000).",
+          description: "Maximum output character budget (default: 4500, max: 12000).",
+        },
+        maxItemChars: {
+          type: "integer",
+          description: "Max characters per single step/tool output (default: 1500).",
         },
         includeTools: {
-          type: "boolean",
-          description: "Include tool steps and tool_calls payloads (default: false).",
+          type: "string",
+          enum: ["summary", "none", "full"],
+          description: "Tool display mode: 'summary' (default one-line summary), 'none', or 'full'.",
         },
         includeThinking: {
           type: "boolean",
@@ -708,6 +932,11 @@ export const TOOL_DEFINITIONS = [
           type: "boolean",
           description: "Read from transcript_full.jsonl when available (default: false).",
         },
+        format: {
+          type: "string",
+          enum: ["compact", "json"],
+          description: "Output format: 'compact' plain text (default) or 'json'.",
+        },
       },
       required: ["conversationId"],
     },
@@ -715,7 +944,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "handoff_list_chain",
     description:
-      "Read the persistent handoff chain registry (chains.json + .state.json + transcript links). Pass conversationId to trace a conversation's full ordered lineage (root -> ... -> current -> descendants), or omit conversationId in a fresh session to discover all stored chains.",
+      "Read the persistent handoff chain registry (chains.json + .state.json + digest/summary availability). Pass conversationId to trace a conversation's ordered lineage, or omit conversationId to list all stored chains.",
     inputSchema: {
       type: "object",
       properties: {
@@ -723,13 +952,18 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           description: "Optional conversation UUID to trace. Omit to list all stored handoff chains.",
         },
+        format: {
+          type: "string",
+          enum: ["compact", "json"],
+          description: "Output format: 'compact' Markdown (default) or 'json'.",
+        },
       },
     },
   },
   {
     name: "handoff_search_chain",
     description:
-      "Proactively search across all generations in a handoff chain (or all stored chains if conversationId is omitted) when the user references earlier sessions, decisions, or details missing from the handoff summary. Locate line numbers first, then follow up with handoff_slice.",
+      "Search across all generations in a handoff chain (or all stored chains if conversationId is omitted / '*') using SQLite FTS5 across per-generation episode digests, handoff summaries, and transcripts.",
     inputSchema: {
       type: "object",
       properties: {
@@ -739,7 +973,21 @@ export const TOOL_DEFINITIONS = [
         },
         query: {
           type: "string",
-          description: "Search string or regular expression pattern.",
+          description: "Search keywords (space-separated AND terms) or regex when isRegex=true.",
+        },
+        scope: {
+          type: "string",
+          enum: ["all", "digests", "transcript"],
+          description: "Where to search: 'all' (default), 'digests' (archives + summaries only), or 'transcript'.",
+        },
+        types: {
+          type: "string",
+          description: "Filter step types: 'chat_only' or comma-separated list.",
+        },
+        order: {
+          type: "string",
+          enum: ["relevance", "newest", "oldest"],
+          description: "Ordering: 'relevance' (default), 'newest', or 'oldest'.",
         },
         isRegex: {
           type: "boolean",
@@ -753,9 +1001,18 @@ export const TOOL_DEFINITIONS = [
           type: "integer",
           description: "Max total matches across the chain (default: 15, max: 30).",
         },
+        maxChars: {
+          type: "integer",
+          description: "Max compact output characters (default: 5500).",
+        },
         includeFull: {
           type: "boolean",
           description: "Search transcript_full.jsonl when available (default: false).",
+        },
+        format: {
+          type: "string",
+          enum: ["compact", "json"],
+          description: "Output format: 'compact' Markdown (default) or 'json'.",
         },
       },
       required: ["query"],
@@ -764,6 +1021,7 @@ export const TOOL_DEFINITIONS = [
 ];
 
 const TOOL_HANDLERS = {
+  handoff_timeline: timelineHandoff,
   handoff_search: searchTranscript,
   handoff_slice: sliceTranscript,
   handoff_list_chain: listHandoffChain,
@@ -829,6 +1087,20 @@ export async function handleJsonRpcMessage(msg) {
         }
         try {
           const result = await handler(toolArgs);
+          const wantJson =
+            String(toolArgs?.format || "").trim().toLowerCase() === "json";
+          let textOut;
+          if (typeof result === "string") {
+            textOut = result;
+          } else if (wantJson) {
+            const { compactText, ...jsonOnly } = result || {};
+            textOut = JSON.stringify(jsonOnly);
+          } else {
+            textOut =
+              result?.compactText ||
+              result?.text ||
+              JSON.stringify(result, null, 2);
+          }
           return {
             jsonrpc: "2.0",
             id,
@@ -836,10 +1108,7 @@ export async function handleJsonRpcMessage(msg) {
               content: [
                 {
                   type: "text",
-                  text:
-                    typeof result === "string"
-                      ? result
-                      : JSON.stringify(result, null, 2),
+                  text: textOut,
                 },
               ],
               isError: false,

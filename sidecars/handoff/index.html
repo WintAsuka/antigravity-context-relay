@@ -227,7 +227,8 @@
   }
   .wm-title { font-weight: 600; }
   .wm-rem { font-size: 11.5px; color: var(--dim); text-align: right; }
-  .wm-rem.over { color: var(--c-warn); font-weight: 600; }
+  .wm-rem.warn { color: var(--c-warn); font-weight: 600; }
+  .wm-rem.over { color: var(--c-danger); font-weight: 600; }
   .bar-track {
     position: relative;
     height: 8px;
@@ -236,7 +237,16 @@
     overflow: visible;
     margin: 4px 0 8px;
   }
+  .bar-zone {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in srgb, var(--c-warn) 26%, transparent);
+    border-radius: 999px;
+    pointer-events: none;
+  }
   .bar-fill {
+    position: relative;
     height: 100%;
     border-radius: 999px;
     background: var(--c-agent);
@@ -245,6 +255,15 @@
   }
   .bar-fill.warn { background: var(--c-warn); }
   .bar-fill.over { background: var(--c-danger); }
+  .bar-marker-soft {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    background: var(--c-warn);
+    border-radius: 2px;
+    transform: translateX(-1px);
+  }
   .bar-marker {
     position: absolute;
     top: -3px;
@@ -254,6 +273,19 @@
     border-radius: 2px;
     transform: translateX(-1px);
   }
+  .dual-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .slider-tag {
+    width: 44px;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--dim);
+  }
+  .slider-tag.soft { color: var(--c-warn); font-weight: 600; }
+  .slider-tag.hard { color: var(--c-danger); font-weight: 600; }
   .bar-budget {
     position: absolute;
     top: -2px;
@@ -567,8 +599,29 @@
     border: 1px solid var(--line);
     border-radius: 7px;
     padding: 8px;
-    max-height: 320px;
+    max-height: 360px;
     overflow: auto;
+  }
+  .filter-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .filter-grid select,
+  .inline-select {
+    font: inherit;
+    font-size: 11.5px;
+    color: var(--fg);
+    background: var(--input, color-mix(in srgb, var(--fg) 5%, var(--bg)));
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 4px 6px;
+  }
+  .badge.digest {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
 </style>
 </head>
@@ -617,14 +670,47 @@
     <div id="chains-list"><p class="dim" style="font-size:12px">正在加载历史链…</p></div>
 
     <section>
-      <h2>旧对话检索与切片测试 <span class="hint">handoff_search / handoff_slice</span></h2>
+      <h2>旧对话检索与时间线 <span class="hint">FTS5 · timeline · slice</span></h2>
       <div class="field">
         <label class="field-label" for="hist-target">目标对话 / 检索范围</label>
         <select id="hist-target"></select>
       </div>
+      <div class="filter-grid">
+        <div>
+          <label class="field-label" for="hist-search-scope">检索内容</label>
+          <select id="hist-search-scope">
+            <option value="all" selected>档案 + 原文</option>
+            <option value="digests">仅本代档案与交接包</option>
+            <option value="transcript">仅原始记录</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="hist-types">消息类型</label>
+          <select id="hist-types">
+            <option value="" selected>不限类型</option>
+            <option value="chat_only">仅正文 (跳过工具)</option>
+            <option value="USER_INPUT">仅用户提问</option>
+            <option value="PLANNER_RESPONSE">仅模型答复</option>
+            <option value="ERROR_MESSAGE">仅报错记录</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="hist-order">排序方式</label>
+          <select id="hist-order">
+            <option value="relevance" selected>相关性优先</option>
+            <option value="newest">最新优先</option>
+            <option value="oldest">最早优先</option>
+          </select>
+        </div>
+      </div>
       <div class="search-row">
-        <input id="hist-query" type="text" placeholder="输入关键词搜索旧对话 transcript…">
+        <input id="hist-query" type="text" placeholder="支持多词空格 AND 与中文子串搜索…">
         <button type="button" id="btn-hist-search" class="btn-primary">检索</button>
+      </div>
+      <div class="actions-bar" style="margin:0 0 8px">
+        <button type="button" id="btn-hist-chain-digests" class="mini-btn">链历程总览</button>
+        <button type="button" id="btn-hist-turns" class="mini-btn">当前轮次骨架</button>
+        <button type="button" id="btn-hist-digest" class="mini-btn">当前本代档案</button>
       </div>
       <div id="hist-search-status" class="status-msg" style="margin-bottom:6px"></div>
       <div id="hist-matches"></div>
@@ -640,13 +726,15 @@
         </div>
         <div>
           <label class="field-label" for="hist-maxchars">字符上限</label>
-          <input id="hist-maxchars" type="number" min="200" max="12000" step="200" value="3000">
+          <input id="hist-maxchars" type="number" min="200" max="12000" step="200" value="4000">
         </div>
       </div>
       <div class="actions-bar" style="margin:0 0 8px">
-        <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
-          <input id="hist-include-tools" type="checkbox"> 包含工具调用
-        </label>
+        <select id="hist-include-tools" class="inline-select" title="工具步骤展示模式">
+          <option value="summary" selected>工具：单行摘要 (推荐)</option>
+          <option value="none">工具：跳过</option>
+          <option value="full">工具：完整详情</option>
+        </select>
         <button type="button" id="btn-hist-slice">安全切片读取</button>
         <button type="button" id="btn-hist-next" class="hidden">下一页</button>
         <span id="hist-slice-status" class="status-msg"></span>
@@ -667,27 +755,45 @@
     </div>
 
     <div class="field" id="cfg-ratio-group">
-      <label class="field-label" for="cfg-ratio-num">触发比例 (20% – 95%)</label>
-      <div class="slider-row">
-        <input id="cfg-ratio-range" type="range" min="20" max="95" step="1" value="75">
-        <input id="cfg-ratio-num" type="number" min="20" max="95" step="1" value="75">
-        <span class="dim">%</span>
+      <label class="field-label">触发区间比例 (软提醒 15%–95% → 硬接管 20%–95%)</label>
+      <div class="dual-row">
+        <div class="slider-row">
+          <span class="slider-tag soft">软提醒</span>
+          <input id="cfg-soft-ratio-range" type="range" min="15" max="95" step="1" value="80">
+          <input id="cfg-soft-ratio-num" type="number" min="15" max="95" step="1" value="80">
+          <span class="dim">%</span>
+        </div>
+        <div class="slider-row">
+          <span class="slider-tag hard">硬接管</span>
+          <input id="cfg-ratio-range" type="range" min="20" max="95" step="1" value="90">
+          <input id="cfg-ratio-num" type="number" min="20" max="95" step="1" value="90">
+          <span class="dim">%</span>
+        </div>
       </div>
+      <div class="field-hint" id="cfg-ratio-hint">软提醒区允许模型自行收尾后择机交接；软=硬即退回单点触发</div>
       <div class="chips" id="cfg-ratio-chips">
-        <button type="button" class="chip" data-ratio="65">65%</button>
-        <button type="button" class="chip" data-ratio="75">75% (默认)</button>
-        <button type="button" class="chip" data-ratio="85">85%</button>
-        <button type="button" class="chip" data-ratio="90">90%</button>
+        <button type="button" class="chip" data-soft="65" data-hard="75">65%–75%</button>
+        <button type="button" class="chip" data-soft="75" data-hard="85">75%–85%</button>
+        <button type="button" class="chip" data-soft="80" data-hard="90">80%–90% (推荐)</button>
+        <button type="button" class="chip" data-soft="75" data-hard="75">75% 单点</button>
       </div>
     </div>
 
     <div class="field hidden" id="cfg-fixed-group">
-      <label class="field-label" for="cfg-fixed-num">固定触发阈值 (50k – 950k tokens)</label>
-      <div class="slider-row">
-        <input id="cfg-fixed-range" type="range" min="50000" max="950000" step="5000" value="200000">
-        <input id="cfg-fixed-num" type="number" min="50000" max="950000" step="1000" value="200000">
+      <label class="field-label">固定触发区间 (软提醒 30k–950k → 硬接管 50k–950k tokens)</label>
+      <div class="dual-row">
+        <div class="slider-row">
+          <span class="slider-tag soft">软提醒</span>
+          <input id="cfg-fixed-soft-range" type="range" min="30000" max="950000" step="5000" value="160000">
+          <input id="cfg-fixed-soft-num" type="number" min="30000" max="950000" step="1000" value="160000">
+        </div>
+        <div class="slider-row">
+          <span class="slider-tag hard">硬接管</span>
+          <input id="cfg-fixed-range" type="range" min="50000" max="950000" step="5000" value="200000">
+          <input id="cfg-fixed-num" type="number" min="50000" max="950000" step="1000" value="200000">
+        </div>
       </div>
-      <div class="field-hint" id="cfg-fixed-hint">≈ 200.0k tokens</div>
+      <div class="field-hint" id="cfg-fixed-hint">软提醒 ≈ 160.0k · 硬接管 ≈ 200.0k tokens</div>
     </div>
 
     <div class="preview-box" id="settings-preview">当前模型预计触发阈值：加载中…</div>
@@ -737,7 +843,7 @@
       <div class="field" style="margin-bottom:4px">
         <label class="field-label" for="cfg-overrides">按模型覆写阈值 (modelOverrides JSON)</label>
         <textarea id="cfg-overrides" class="code-area" rows="4" spellcheck="false" placeholder="{}"></textarea>
-        <div class="field-hint">格式示例：{"claude-sonnet": 180000}</div>
+        <div class="field-hint">支持单数字或区间对象：{"claude-sonnet": {"soft": 160000, "hard": 200000}}</div>
       </div>
     </details>
 
@@ -859,8 +965,14 @@
   const btnRefreshChains = document.getElementById('btn-refresh-chains');
   const chainsListEl = document.getElementById('chains-list');
   const histTargetEl = document.getElementById('hist-target');
+  const histSearchScopeEl = document.getElementById('hist-search-scope');
+  const histTypesEl = document.getElementById('hist-types');
+  const histOrderEl = document.getElementById('hist-order');
   const histQueryEl = document.getElementById('hist-query');
   const btnHistSearch = document.getElementById('btn-hist-search');
+  const btnHistChainDigests = document.getElementById('btn-hist-chain-digests');
+  const btnHistTurns = document.getElementById('btn-hist-turns');
+  const btnHistDigest = document.getElementById('btn-hist-digest');
   const histSearchStatus = document.getElementById('hist-search-status');
   const histMatchesEl = document.getElementById('hist-matches');
   const histStartEl = document.getElementById('hist-start');
@@ -876,10 +988,15 @@
   // Settings form refs
   const cfgModeSelect = document.getElementById('cfg-threshold-mode');
   const cfgRatioGroup = document.getElementById('cfg-ratio-group');
+  const cfgSoftRatioRange = document.getElementById('cfg-soft-ratio-range');
+  const cfgSoftRatioNum = document.getElementById('cfg-soft-ratio-num');
   const cfgRatioRange = document.getElementById('cfg-ratio-range');
   const cfgRatioNum = document.getElementById('cfg-ratio-num');
+  const cfgRatioHint = document.getElementById('cfg-ratio-hint');
   const cfgRatioChips = Array.from(document.querySelectorAll('#cfg-ratio-chips .chip'));
   const cfgFixedGroup = document.getElementById('cfg-fixed-group');
+  const cfgFixedSoftRange = document.getElementById('cfg-fixed-soft-range');
+  const cfgFixedSoftNum = document.getElementById('cfg-fixed-soft-num');
   const cfgFixedRange = document.getElementById('cfg-fixed-range');
   const cfgFixedNum = document.getElementById('cfg-fixed-num');
   const cfgFixedHint = document.getElementById('cfg-fixed-hint');
@@ -954,8 +1071,14 @@
   function formatThresholdSource(thInfo, r) {
     if (!thInfo) return '';
     const src = String(thInfo.source || '');
-    const ratioVal = thInfo.ratio ?? thInfo.budgetRatio;
-    const ratioPct = ratioVal ? `${Math.round(Number(ratioVal) * 100)}%` : '';
+    const hardVal = thInfo.ratio ?? thInfo.budgetRatio;
+    const softVal = thInfo.softBudgetRatio;
+    const hasSoft = Boolean(thInfo.hasSoftZone && softVal && hardVal && softVal < hardVal);
+    const ratioPct = hardVal
+      ? hasSoft
+        ? `${Math.round(Number(softVal) * 100)}–${Math.round(Number(hardVal) * 100)}%`
+        : `${Math.round(Number(hardVal) * 100)}%`
+      : '';
     const budget = Number(thInfo.budget ?? r.request_budget_tokens ?? 0);
     const limit = Number(thInfo.limit ?? r.limit_tokens ?? 0);
     if (src === 'budget_ratio' || src === 'request_budget_tokens') {
@@ -977,34 +1100,58 @@
 
   function watermark(r) {
     const thInfo = r.threshold || {};
-    const th = Number(thInfo.threshold) || 0;
+    const hardTh = Number(thInfo.hardThreshold ?? thInfo.threshold) || 0;
+    const softTh = Number(thInfo.softThreshold) || hardTh;
+    const hasSoftZone = Boolean(
+      thInfo.hasSoftZone ?? (softTh > 0 && hardTh > 0 && softTh < hardTh)
+    );
     const used = Number(r.used_tokens) || 0;
     const limit = Number(r.limit_tokens) || 0;
     const budget = Number(thInfo.budget ?? r.request_budget_tokens ?? 0);
-    const scale = Math.max(limit, budget, th, used, 1);
+    const scale = Math.max(limit, budget, hardTh, softTh, used, 1);
 
     const fillPct = Math.min(100, (used / scale) * 100);
-    const thPct = th > 0 ? Math.min(100, (th / scale) * 100) : 0;
+    const softPct = softTh > 0 ? Math.min(100, (softTh / scale) * 100) : 0;
+    const hardPct = hardTh > 0 ? Math.min(100, (hardTh / scale) * 100) : 0;
     const budgetPct = budget > 0 && budget < scale ? (budget / scale) * 100 : 0;
 
     let fillCls = '';
-    if (th > 0 && used >= th) fillCls = 'over';
-    else if (th > 0 && used >= th * 0.85) fillCls = 'warn';
+    if (hardTh > 0 && used >= hardTh) fillCls = 'over';
+    else if (hasSoftZone && softTh > 0 && used >= softTh) fillCls = 'warn';
+    else if (!hasSoftZone && hardTh > 0 && used >= hardTh * 0.85) fillCls = 'warn';
 
     let remText = '';
     let remCls = 'wm-rem num';
-    if (th > 0) {
-      if (used < th) {
-        const pctOfTh = ((used / th) * 100).toFixed(1);
-        remText = `距交接还剩 ${fmtTok(th - used)} (${pctOfTh}%)`;
+    if (hardTh > 0) {
+      if (hasSoftZone) {
+        if (used < softTh) {
+          const pctOfSoft = ((used / softTh) * 100).toFixed(1);
+          remText = `距软提醒还剩 ${fmtTok(softTh - used)} (${pctOfSoft}%)`;
+        } else if (used < hardTh) {
+          remText = `软提醒区 · 距硬接管还剩 ${fmtTok(hardTh - used)}`;
+          remCls += ' warn';
+        } else {
+          remText = `已达硬接管线 (+${fmtTok(used - hardTh)})`;
+          remCls += ' over';
+        }
+      } else if (used < hardTh) {
+        const pctOfTh = ((used / hardTh) * 100).toFixed(1);
+        remText = `距交接还剩 ${fmtTok(hardTh - used)} (${pctOfTh}%)`;
       } else {
-        remText = `已达交接阈值 (+${fmtTok(used - th)})`;
+        remText = `已达交接阈值 (+${fmtTok(used - hardTh)})`;
         remCls += ' over';
       }
     }
 
     const srcLabel = formatThresholdSource(thInfo, r);
     const modeLabel = r.config?.mode === 'remind_only' ? '仅提示' : '自动续接';
+    const trackTitle = hasSoftZone
+      ? `已用 ${fmtTok(used)} / 软提醒 ${fmtTok(softTh)} / 硬接管 ${fmtTok(hardTh)}`
+      : `当前已用 ${fmtTok(used)} / 交接阈值 ${fmtTok(hardTh)}`;
+    const zoneHtml =
+      hasSoftZone && hardPct > softPct
+        ? `<div class="bar-zone" style="left:${softPct.toFixed(2)}%;width:${(hardPct - softPct).toFixed(2)}%" title="自主择机交接区间 ${fmtTok(softTh)} – ${fmtTok(hardTh)}"></div>`
+        : '';
 
     return `
       <div class="watermark-card">
@@ -1012,13 +1159,15 @@
           <span class="wm-title">自动交接水位线</span>
           <span class="${remCls}">${esc(remText)}</span>
         </div>
-        <div class="bar-track" title="当前已用 ${fmtTok(used)} / 交接阈值 ${fmtTok(th)}">
+        <div class="bar-track" title="${esc(trackTitle)}">
+          ${zoneHtml}
           <div class="bar-fill ${fillCls}" style="width:${fillPct.toFixed(2)}%"></div>
           ${budgetPct > 0 ? `<div class="bar-budget" style="left:${budgetPct.toFixed(2)}%" title="请求预算 ${fmtTok(budget)}"></div>` : ''}
-          ${th > 0 ? `<div class="bar-marker" style="left:${thPct.toFixed(2)}%" title="交接阈值 ${fmtTok(th)}"></div>` : ''}
+          ${hasSoftZone && softTh > 0 ? `<div class="bar-marker-soft" style="left:${softPct.toFixed(2)}%" title="软提醒线 ${fmtTok(softTh)}"></div>` : ''}
+          ${hardTh > 0 ? `<div class="bar-marker" style="left:${hardPct.toFixed(2)}%" title="${hasSoftZone ? '硬接管线' : '交接阈值'} ${fmtTok(hardTh)}"></div>` : ''}
         </div>
         <div class="wm-meta">
-          <span>阈值：<strong class="num">${th ? fmtTok(th) : '—'}</strong>${srcLabel ? ` (${esc(srcLabel)})` : ''}</span>
+          <span>${hasSoftZone ? '区间' : '阈值'}：<strong class="num">${hardTh ? (hasSoftZone ? `${fmtTok(softTh)}–${fmtTok(hardTh)}` : fmtTok(hardTh)) : '—'}</strong>${srcLabel ? ` (${esc(srcLabel)})` : ''}</span>
           <span>模式：<strong>${esc(modeLabel)}</strong></span>
           <span>请求预算：<strong class="num">${budget ? fmtTok(budget) : '—'}</strong></span>
           <span>窗口上限：<strong class="num">${limit ? fmtTok(limit) : '—'}</strong></span>
@@ -1100,8 +1249,12 @@
     const badges = [];
     if (r.compacted) badges.push('<span class="badge warn" title="检测到原生上下文压缩">Compacted</span>');
     if (r.estimated) badges.push('<span class="badge est" title="尚未完成本轮响应，Token 为估算值">Estimated</span>');
-    if (r.stateEntry && typeof r.stateEntry.lastTokens === 'number') {
-      badges.push(`<span class="badge info">已触发交接 @ ${fmtTok(r.stateEntry.lastTokens)}</span>`);
+    if (r.stateEntry?.handoffAt) {
+      badges.push('<span class="badge info">已交接</span>');
+    } else if (r.stateEntry && typeof r.stateEntry.lastTokens === 'number') {
+      badges.push(`<span class="badge info">已硬触发 @ ${fmtTok(r.stateEntry.lastTokens)}</span>`);
+    } else if (r.stateEntry && typeof r.stateEntry.softLastTokens === 'number') {
+      badges.push(`<span class="badge warn">已软提醒 @ ${fmtTok(r.stateEntry.softLastTokens)}</span>`);
     }
 
     const updatedLabel = r.updatedAt
@@ -1228,40 +1381,85 @@
     updateSettingsPreview();
   }
 
-  function setRatioPct(pct) {
-    const clamped = clampInt(pct, 20, 95, 75);
-    cfgRatioRange.value = String(clamped);
-    cfgRatioNum.value = String(clamped);
-    cfgRatioChips.forEach((c) => c.classList.toggle('active', Number(c.dataset.ratio) === clamped));
+  function setRatioPair(softPct, hardPct, anchor = 'hard') {
+    let hard = clampInt(hardPct, 20, 95, 90);
+    let soft = clampInt(softPct, 15, 95, 80);
+    if (soft > hard) {
+      if (anchor === 'soft') hard = clampInt(soft, 20, 95, 95);
+      soft = Math.min(soft, hard);
+    }
+    cfgSoftRatioRange.value = String(soft);
+    cfgSoftRatioNum.value = String(soft);
+    cfgRatioRange.value = String(hard);
+    cfgRatioNum.value = String(hard);
+    cfgRatioHint.textContent = soft < hard
+      ? `当前区间 ${soft}%–${hard}%（宽度 ${hard - soft}%）：软线提示收尾，硬线强制接管`
+      : `当前设为单点触发 (${hard}%)：软提醒已关闭`;
+    cfgRatioChips.forEach((c) =>
+      c.classList.toggle('active', Number(c.dataset.soft) === soft && Number(c.dataset.hard) === hard)
+    );
     updateSettingsPreview();
   }
 
-  function setFixedTokens(val) {
-    const clamped = clampInt(val, 50000, 950000, 200000);
-    cfgFixedRange.value = String(clamped);
-    cfgFixedNum.value = String(clamped);
-    cfgFixedHint.textContent = `≈ ${fmtTok(clamped)} tokens`;
+  function setFixedPair(softTok, hardTok, anchor = 'hard') {
+    let hard = clampInt(hardTok, 50000, 950000, 200000);
+    let soft = clampInt(softTok, 30000, 950000, 160000);
+    if (soft > hard) {
+      if (anchor === 'soft') hard = clampInt(soft, 50000, 950000, 950000);
+      soft = Math.min(soft, hard);
+    }
+    cfgFixedSoftRange.value = String(soft);
+    cfgFixedSoftNum.value = String(soft);
+    cfgFixedRange.value = String(hard);
+    cfgFixedNum.value = String(hard);
+    cfgFixedHint.textContent = soft < hard
+      ? `软提醒 ≈ ${fmtTok(soft)} · 硬接管 ≈ ${fmtTok(hard)} tokens`
+      : `单点固定阈值 ≈ ${fmtTok(hard)} tokens`;
     updateSettingsPreview();
   }
 
-  function matchOverridePreview(r, overrides) {
+  function deriveSoftPreview(hard, softRatio, hardRatio) {
+    if (!hard || softRatio >= hardRatio || hardRatio <= 0) return hard;
+    return Math.min(hard, Math.max(1, Math.floor(hard * (softRatio / hardRatio))));
+  }
+
+  function matchOverridePreview(r, overrides, softRatio, hardRatio) {
     if (!r || !overrides || typeof overrides !== 'object') return null;
     const targets = [r.model_id, r.model].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
     if (!targets.length) return null;
-    const entries = Object.entries(overrides).filter(([k, v]) => String(k).trim() && Number(v) > 0);
-    for (const [k, v] of entries) {
-      if (targets.includes(k.trim().toLowerCase())) return Number(v);
-    }
-    for (const [k, v] of entries) {
-      if (targets.some((t) => t.includes(k.trim().toLowerCase()))) return Number(v);
+    const entries = Object.entries(overrides).filter(([k, v]) => {
+      if (!String(k).trim()) return false;
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        return Number(v.hard ?? v.threshold) > 0;
+      }
+      return Number(v) > 0;
+    });
+    const toPair = (v) => {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const hard = Math.floor(Number(v.hard ?? v.threshold));
+        const rawSoft = Number(v.soft ?? v.softThreshold);
+        const soft = Number.isFinite(rawSoft) && rawSoft > 0
+          ? Math.min(hard, Math.floor(rawSoft))
+          : deriveSoftPreview(hard, softRatio, hardRatio);
+        return { soft, hard };
+      }
+      const hard = Math.floor(Number(v));
+      return { soft: deriveSoftPreview(hard, softRatio, hardRatio), hard };
+    };
+    for (const matcher of [(t, nk) => t === nk, (t, nk) => t.includes(nk)]) {
+      for (const [k, v] of entries) {
+        if (targets.some((t) => matcher(t, k.trim().toLowerCase()))) return toPair(v);
+      }
     }
     return null;
   }
 
   function updateSettingsPreview() {
     const mode = cfgModeSelect.value;
-    const ratio = clampInt(cfgRatioNum.value, 20, 95, 75) / 100;
-    const fixed = clampInt(cfgFixedNum.value, 50000, 950000, 200000);
+    const hardRatio = clampInt(cfgRatioNum.value, 20, 95, 90) / 100;
+    const softRatio = Math.min(hardRatio, clampInt(cfgSoftRatioNum.value, 15, 95, 80) / 100);
+    const fixedHard = clampInt(cfgFixedNum.value, 50000, 950000, 200000);
+    const fixedSoft = Math.min(fixedHard, clampInt(cfgFixedSoftNum.value, 30000, 950000, 160000));
     const minTh = Math.max(10000, Number(cfgMinThreshold.value) || 80000);
     const fallbackTh = Math.max(10000, Number(cfgFallback.value) || 200000);
 
@@ -1272,43 +1470,68 @@
     } catch { /* ignore invalid JSON while typing */ }
 
     if (!report) {
-      const previewVal = mode === 'fixed' ? fixed : fallbackTh;
-      settingsPreview.innerHTML = `未打开活跃对话 · 回退触发阈值：<strong class="num">${fmtTok(previewVal)} tokens</strong>`;
+      const previewHard = mode === 'fixed' ? fixedHard : fallbackTh;
+      const previewSoft = mode === 'fixed' ? fixedSoft : deriveSoftPreview(fallbackTh, softRatio, hardRatio);
+      const valStr = previewSoft < previewHard
+        ? `${fmtTok(previewSoft)} → ${fmtTok(previewHard)} tokens`
+        : `${fmtTok(previewHard)} tokens`;
+      settingsPreview.innerHTML = `未打开活跃对话 · 回退阈值：<strong class="num">${valStr}</strong>`;
       return;
     }
 
-    const overrideHit = matchOverridePreview(report, overrides);
+    const overrideHit = matchOverridePreview(report, overrides, softRatio, hardRatio);
     if (overrideHit !== null) {
-      settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) 命中模型覆写：<strong class="num">${fmtTok(overrideHit)} tokens</strong>`;
+      const valStr = overrideHit.soft < overrideHit.hard
+        ? `${fmtTok(overrideHit.soft)} → ${fmtTok(overrideHit.hard)} tokens`
+        : `${fmtTok(overrideHit.hard)} tokens`;
+      settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) 命中模型覆写：<strong class="num">${valStr}</strong>`;
       return;
     }
 
     const budget = Number(report.request_budget_tokens) || 0;
     const limit = Number(report.limit_tokens) || 0;
-    let est = fallbackTh;
+    let hardEst = fallbackTh;
+    let softEst = deriveSoftPreview(fallbackTh, softRatio, hardRatio);
     let basis = '回退阈值';
 
+    const pctLabel = softRatio < hardRatio
+      ? `${Math.round(softRatio * 100)}–${Math.round(hardRatio * 100)}%`
+      : `${Math.round(hardRatio * 100)}%`;
+
     if (mode === 'fixed') {
-      est = fixed;
+      hardEst = fixedHard;
+      softEst = fixedSoft;
       basis = '固定阈值';
     } else if (mode === 'limit_ratio') {
       if (limit > 0) {
-        est = Math.floor(limit * ratio);
-        if (limit > minTh) est = Math.max(est, minTh);
-        basis = `${Math.round(ratio * 100)}% × ${fmtTok(limit)} 窗口上限`;
+        hardEst = Math.min(Math.floor(limit), Math.max(minTh, Math.floor(limit * hardRatio)));
+        softEst = softRatio < hardRatio
+          ? Math.min(hardEst, Math.floor(limit), Math.max(Math.floor(minTh * (softRatio / hardRatio)), Math.floor(limit * softRatio)))
+          : hardEst;
+        basis = `${pctLabel} × ${fmtTok(limit)} 窗口上限`;
       }
     } else {
       if (budget > 0) {
-        est = Math.floor(budget * ratio);
-        if (budget > minTh) est = Math.max(est, minTh);
-        basis = `${Math.round(ratio * 100)}% × ${fmtTok(budget)} 请求预算`;
+        hardEst = Math.floor(budget * hardRatio);
+        if (budget > minTh) hardEst = Math.max(hardEst, minTh);
+        softEst = softRatio < hardRatio
+          ? Math.min(hardEst, Math.max(budget > minTh ? Math.floor(minTh * (softRatio / hardRatio)) : 1, Math.floor(budget * softRatio)))
+          : hardEst;
+        basis = `${pctLabel} × ${fmtTok(budget)} 请求预算`;
       } else if (limit > 0) {
-        est = Math.min(Math.floor(limit * ratio), fallbackTh);
-        basis = `${Math.round(ratio * 100)}% × ${fmtTok(limit)} 窗口 (无预算回退)`;
+        hardEst = Math.min(Math.floor(limit * hardRatio), fallbackTh);
+        softEst = deriveSoftPreview(hardEst, softRatio, hardRatio);
+        basis = `${pctLabel} × ${fmtTok(limit)} 窗口 (无预算回退)`;
       }
     }
 
-    settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) 预计触发：<strong class="num">${fmtTok(est)} tokens</strong> <span class="dim">(${esc(basis)})</span>`;
+    const spanText = softEst < hardEst
+      ? `区间：<strong class="num">${fmtTok(softEst)} → ${fmtTok(hardEst)} tokens</strong>`
+      : `单点触发：<strong class="num">${fmtTok(hardEst)} tokens</strong>`;
+    const budgetWarn = budget > 0 && hardEst > budget
+      ? `<div style="margin-top:4px;color:var(--c-warn)">⚠️ 硬接管线 (${fmtTok(hardEst)}) 高于请求预算 (${fmtTok(budget)})，可能先触发原生压缩</div>`
+      : '';
+    settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) ${spanText} <span class="dim">(${esc(basis)})</span>${budgetWarn}`;
   }
 
   function applyConfigToForm(cfg) {
@@ -1317,8 +1540,17 @@
       ? cfg.thresholdMode
       : 'budget_ratio';
     cfgModeSelect.value = tMode;
-    setRatioPct((Number(cfg.budgetRatio) || 0.75) * 100);
-    setFixedTokens(Number(cfg.fixedThresholdTokens) || 200000);
+    const hardPct = Math.round((Number(cfg.budgetRatio) || 0.9) * 100);
+    const softPct = cfg.softBudgetRatio !== undefined
+      ? Math.round(Number(cfg.softBudgetRatio) * 100)
+      : Math.min(80, hardPct);
+    setRatioPair(softPct, hardPct);
+
+    const fixedHard = Number(cfg.fixedThresholdTokens) || 200000;
+    const fixedSoft = cfg.fixedSoftThresholdTokens !== undefined
+      ? Number(cfg.fixedSoftThresholdTokens)
+      : Math.min(160000, fixedHard);
+    setFixedPair(fixedSoft, fixedHard);
 
     const hMode = cfg.mode === 'remind_only' ? 'remind_only' : 'continue';
     const radio = document.querySelector(`input[name="cfg-mode"][value="${hMode}"]`);
@@ -1338,22 +1570,38 @@
   }
 
   cfgModeSelect.addEventListener('change', syncModeVisibility);
-  cfgRatioRange.addEventListener('input', () => setRatioPct(cfgRatioRange.value));
+  cfgSoftRatioRange.addEventListener('input', () => setRatioPair(cfgSoftRatioRange.value, cfgRatioNum.value, 'soft'));
+  cfgSoftRatioNum.addEventListener('input', () => {
+    const n = Number(cfgSoftRatioNum.value);
+    if (n >= 15 && n <= 95) setRatioPair(n, cfgRatioNum.value, 'soft');
+    else updateSettingsPreview();
+  });
+  cfgSoftRatioNum.addEventListener('change', () => setRatioPair(cfgSoftRatioNum.value, cfgRatioNum.value, 'soft'));
+
+  cfgRatioRange.addEventListener('input', () => setRatioPair(cfgSoftRatioNum.value, cfgRatioRange.value, 'hard'));
   cfgRatioNum.addEventListener('input', () => {
     const n = Number(cfgRatioNum.value);
-    if (n >= 20 && n <= 95) setRatioPct(n);
+    if (n >= 20 && n <= 95) setRatioPair(cfgSoftRatioNum.value, n, 'hard');
     else updateSettingsPreview();
   });
-  cfgRatioNum.addEventListener('change', () => setRatioPct(cfgRatioNum.value));
-  cfgRatioChips.forEach((c) => c.addEventListener('click', () => setRatioPct(c.dataset.ratio)));
+  cfgRatioNum.addEventListener('change', () => setRatioPair(cfgSoftRatioNum.value, cfgRatioNum.value, 'hard'));
+  cfgRatioChips.forEach((c) => c.addEventListener('click', () => setRatioPair(c.dataset.soft, c.dataset.hard)));
 
-  cfgFixedRange.addEventListener('input', () => setFixedTokens(cfgFixedRange.value));
+  cfgFixedSoftRange.addEventListener('input', () => setFixedPair(cfgFixedSoftRange.value, cfgFixedNum.value, 'soft'));
+  cfgFixedSoftNum.addEventListener('input', () => {
+    const n = Number(cfgFixedSoftNum.value);
+    if (n >= 30000 && n <= 950000) setFixedPair(n, cfgFixedNum.value, 'soft');
+    else updateSettingsPreview();
+  });
+  cfgFixedSoftNum.addEventListener('change', () => setFixedPair(cfgFixedSoftNum.value, cfgFixedNum.value, 'soft'));
+
+  cfgFixedRange.addEventListener('input', () => setFixedPair(cfgFixedSoftNum.value, cfgFixedRange.value, 'hard'));
   cfgFixedNum.addEventListener('input', () => {
     const n = Number(cfgFixedNum.value);
-    if (n >= 50000 && n <= 950000) setFixedTokens(n);
+    if (n >= 50000 && n <= 950000) setFixedPair(cfgFixedSoftNum.value, n, 'hard');
     else updateSettingsPreview();
   });
-  cfgFixedNum.addEventListener('change', () => setFixedTokens(cfgFixedNum.value));
+  cfgFixedNum.addEventListener('change', () => setFixedPair(cfgFixedSoftNum.value, cfgFixedNum.value, 'hard'));
   [cfgMinThreshold, cfgFallback, cfgOverrides].forEach((el) => el.addEventListener('input', updateSettingsPreview));
 
   async function loadConfig() {
@@ -1378,11 +1626,17 @@
     }
 
     const modeRadio = document.querySelector('input[name="cfg-mode"]:checked');
+    const hardPct = clampInt(cfgRatioNum.value, 20, 95, 90);
+    const softPct = Math.min(hardPct, clampInt(cfgSoftRatioNum.value, 15, 95, 80));
+    const fixedHard = clampInt(cfgFixedNum.value, 50000, 950000, 200000);
+    const fixedSoft = Math.min(fixedHard, clampInt(cfgFixedSoftNum.value, 30000, 950000, 160000));
     const payload = {
       mode: modeRadio ? modeRadio.value : 'continue',
       thresholdMode: cfgModeSelect.value,
-      budgetRatio: clampInt(cfgRatioNum.value, 20, 95, 75) / 100,
-      fixedThresholdTokens: clampInt(cfgFixedNum.value, 50000, 950000, 200000),
+      softBudgetRatio: softPct / 100,
+      budgetRatio: hardPct / 100,
+      fixedSoftThresholdTokens: fixedSoft,
+      fixedThresholdTokens: fixedHard,
       handoffOnCompacted: Boolean(cfgHandoffCompacted.checked),
       retriggerDeltaTokens: Math.max(1000, Math.round(Number(cfgRetrigger.value) || 30000)),
       minThresholdTokens: Math.max(10000, Math.round(Number(cfgMinThreshold.value) || 80000)),
@@ -1704,22 +1958,31 @@
     return nodes.map((n) => {
       const title = n.title || `第 ${n.generation ?? n.index ?? 0} 代会话`;
       const curTag = n.isCurrent ? '<span class="badge">当前</span>' : '';
+      const digestTag = n.digestExists
+        ? '<span class="badge digest">档案</span>'
+        : n.summaryExists
+          ? '<span class="badge">交接包</span>'
+          : '';
       const trTag = n.transcriptExists ? '<span class="badge info">有日志</span>' : '<span class="badge warn">无日志</span>';
+      const statStr = n.stats?.totalLines ? `${n.stats.totalLines}行/${n.stats.userTurnCount || 0}轮` : '';
       const timeStr = n.handoffAt || n.createdAt
         ? new Date(n.handoffAt || n.createdAt).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
         : '';
       return `
         <div class="chain-node">
           <div class="chain-node-top">
-            <span><strong>#${n.generation ?? n.index ?? 0}</strong> ${esc(title)} ${curTag} ${trTag}</span>
+            <span><strong>#${n.generation ?? n.index ?? 0}</strong> ${esc(title)} ${curTag} ${digestTag} ${trTag}</span>
             <div class="chain-node-actions">
-              <button type="button" class="mini-btn" data-copy-link="[${esc(title)}](${esc(n.url)})">复制链接</button>
+              <button type="button" class="mini-btn" data-copy-link="[${esc(title)}](${esc(n.url)})">复制</button>
+              <button type="button" class="mini-btn" data-view-digest="${esc(n.conversationId)}">档案</button>
+              <button type="button" class="mini-btn" data-view-turns="${esc(n.conversationId)}">时间线</button>
               <button type="button" class="mini-btn" data-pick-conv="${esc(n.conversationId)}">切片</button>
             </div>
           </div>
           <div class="chain-node-meta">
             <span class="num">${esc(n.conversationId.slice(0, 13))}…</span>
             ${n.model ? `<span>${esc(n.model)}</span>` : ''}
+            ${statStr ? `<span>${esc(statStr)}</span>` : ''}
             ${timeStr ? `<span>${esc(timeStr)}</span>` : ''}
           </div>
         </div>`;
@@ -1741,6 +2004,7 @@
           <div class="chain-card">
             <div class="chain-card-head">
               <span>当前对话谱系 (${data.currentChain.chainLength} 代)</span>
+              <button type="button" class="mini-btn" data-chain-digests="${esc(data.currentChain.rootId)}">历程总览</button>
             </div>
             ${renderChainNodes(data.currentChain.chain)}
           </div>`);
@@ -1755,7 +2019,10 @@
             <div class="chain-card">
               <div class="chain-card-head">
                 <span>${esc(c.rootTitle)}</span>
-                <span class="dim">${c.length} 代</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span class="dim">${c.length} 代</span>
+                  <button type="button" class="mini-btn" data-chain-digests="${esc(c.rootId)}">历程总览</button>
+                </div>
               </div>
               ${renderChainNodes(c.nodes)}
             </div>`);
@@ -1769,7 +2036,24 @@
       }
 
       chainsListEl.querySelectorAll('[data-copy-link]').forEach((b) => {
-        b.addEventListener('click', () => copyPlainText(b.dataset.copyLink, b, '复制链接'));
+        b.addEventListener('click', () => copyPlainText(b.dataset.copyLink, b, '复制'));
+      });
+      chainsListEl.querySelectorAll('[data-chain-digests]').forEach((b) => {
+        b.addEventListener('click', () => runTimeline('chain', 'digests', b.dataset.chainDigests));
+      });
+      chainsListEl.querySelectorAll('[data-view-digest]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const cid = b.dataset.viewDigest;
+          if (histTargetEl.querySelector(`option[value="${cid}"]`)) histTargetEl.value = cid;
+          runTimeline('single', 'digest', cid);
+        });
+      });
+      chainsListEl.querySelectorAll('[data-view-turns]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const cid = b.dataset.viewTurns;
+          if (histTargetEl.querySelector(`option[value="${cid}"]`)) histTargetEl.value = cid;
+          runTimeline('single', 'turns', cid);
+        });
       });
       chainsListEl.querySelectorAll('[data-pick-conv]').forEach((b) => {
         b.addEventListener('click', () => {
@@ -1778,12 +2062,63 @@
             histTargetEl.value = cid;
           }
           histStartEl.value = '1';
-          histEndEl.value = '12';
+          histEndEl.value = '15';
           runSlice(cid);
         });
       });
     } catch (err) {
       chainsListEl.innerHTML = `<p class="status-msg err">读取历史链失败：${esc(err.message)}</p>`;
+    }
+  }
+
+  function resolveSingleConvId(explicitId = '') {
+    let target = explicitId || histTargetEl.value;
+    if (target.startsWith('chain:')) target = target.slice(6);
+    if (!target || target === 'all') return conversationId || '';
+    return target;
+  }
+
+  async function runTimeline(scope = 'chain', mode = 'digests', explicitConvId = '') {
+    const cid = resolveSingleConvId(explicitConvId);
+    if (!cid) {
+      setStatus(histSliceStatus, 'err', '请先选择具体对话或链条');
+      return;
+    }
+    setStatus(histSliceStatus, '', '正在加载时间线/档案…');
+    btnHistNext.classList.add('hidden');
+    nextSliceStart = null;
+    try {
+      const qs = new URLSearchParams({
+        conversationId: cid,
+        scope,
+        mode,
+        maxChars: histMaxCharsEl.value || '8000',
+      });
+      const res = await apiJson(`/api/history/timeline?${qs}`);
+      if (mode === 'turns' && Array.isArray(res.items) && res.items.length > 0) {
+        setStatus(histSearchStatus, 'ok', `已加载 ${res.items.length} 条里程碑（点击条目可直接切片）`);
+        histMatchesEl.innerHTML = res.items.map((item) => `
+          <div class="match-item" data-m-conv="${esc(cid)}" data-m-line="${esc(item.line)}">
+            <div class="match-meta">
+              <span>L${esc(item.line)} · ${esc(item.type)}</span>
+              <span>${esc((item.createdAt || '').slice(11, 19))}</span>
+            </div>
+            <div class="match-excerpt">${esc(item.preview)}</div>
+          </div>`).join('');
+        histMatchesEl.querySelectorAll('.match-item').forEach((el) => {
+          el.addEventListener('click', () => {
+            const lineNum = Math.max(1, Number(el.dataset.mLine) || 1);
+            histStartEl.value = String(Math.max(1, lineNum - 1));
+            histEndEl.value = String(lineNum + 6);
+            runSlice(el.dataset.mConv);
+          });
+        });
+      }
+      setStatus(histSliceStatus, 'ok', `时间线 / 档案已加载 (${(res.text || '').length} 字符)`);
+      histSliceOutEl.textContent = res.text || '（暂无可展示内容）';
+      histSliceOutEl.classList.remove('hidden');
+    } catch (err) {
+      setStatus(histSliceStatus, 'err', `读取失败：${err.message}`);
     }
   }
 
@@ -1804,30 +2139,47 @@
       convId = target.slice(6);
     }
 
-    setStatus(histSearchStatus, '', '检索中…');
+    setStatus(histSearchStatus, '', 'FTS5 检索中…');
     histMatchesEl.innerHTML = '';
     try {
-      const qs = new URLSearchParams({ conversationId: convId, query, scope });
+      const qs = new URLSearchParams({
+        conversationId: convId,
+        query,
+        scope,
+        searchScope: histSearchScopeEl.value || 'all',
+        types: histTypesEl.value || '',
+        order: histOrderEl.value || 'relevance',
+      });
       const res = await apiJson(`/api/history/search?${qs}`);
       const matches = res.matches || [];
       if (!matches.length) {
-        setStatus(histSearchStatus, '', '未找到匹配记录');
+        setStatus(histSearchStatus, '', `未找到匹配记录 (${res.engine || 'index'})`);
         return;
       }
-      setStatus(histSearchStatus, 'ok', `命中 ${matches.length} 条（点击某条可直接切片）`);
-      histMatchesEl.innerHTML = matches.map((m) => `
-        <div class="match-item" data-m-conv="${esc(m.conversationId || convId)}" data-m-line="${esc(m.line)}">
+      const engineLabel = res.engine === 'sqlite-fts5' ? 'FTS5' : '流式';
+      setStatus(histSearchStatus, 'ok', `命中 ${res.totalMatches ?? matches.length} 条，展示 ${matches.length} 条 (${engineLabel} · 点击可跳转)`);
+      histMatchesEl.innerHTML = matches.map((m) => {
+        const badge = m.docKind === 'digest' ? '本代档案' : m.docKind === 'summary' ? '交接包' : m.type;
+        const sec = m.section && (m.docKind === 'digest' || m.docKind === 'summary') ? ` · ${m.section}` : '';
+        return `
+        <div class="match-item" data-m-conv="${esc(m.conversationId || convId)}" data-m-line="${esc(m.line)}" data-m-kind="${esc(m.docKind || '')}">
           <div class="match-meta">
-            <span>${m.title ? `${esc(m.title)} · ` : ''}L${esc(m.line)} · ${esc(m.type)}</span>
+            <span>${m.title ? `${esc(m.title)} · ` : ''}${esc(badge)}${esc(sec)} · L${esc(m.line)}</span>
             <span>${esc((m.conversationId || convId).slice(0, 8))}</span>
           </div>
           <div class="match-excerpt">${esc(m.excerpt)}</div>
-        </div>`).join('');
+        </div>`;
+      }).join('');
       histMatchesEl.querySelectorAll('.match-item').forEach((el) => {
         el.addEventListener('click', () => {
           const cid = el.dataset.mConv;
-          const lineNum = Math.max(1, Number(el.dataset.mLine) || 1);
+          const kind = el.dataset.mKind;
           if (histTargetEl.querySelector(`option[value="${cid}"]`)) histTargetEl.value = cid;
+          if (kind === 'digest' || kind === 'summary') {
+            runTimeline('single', 'digest', cid);
+            return;
+          }
+          const lineNum = Math.max(1, Number(el.dataset.mLine) || 1);
           histStartEl.value = String(Math.max(1, lineNum - 2));
           histEndEl.value = String(lineNum + 4);
           runSlice(cid);
@@ -1856,8 +2208,8 @@
         conversationId: target,
         startLine: histStartEl.value || '1',
         endLine: histEndEl.value || '',
-        maxChars: histMaxCharsEl.value || '3000',
-        includeTools: histIncludeToolsEl.checked ? '1' : '0',
+        maxChars: histMaxCharsEl.value || '4000',
+        includeTools: histIncludeToolsEl.value || 'summary',
       });
       const res = await apiJson(`/api/history/slice?${qs}`);
       if (!res.exists) {
@@ -1871,9 +2223,9 @@
       setStatus(
         histSliceStatus,
         'ok',
-        `已返回 ${res.charCount} 字符（跳过工具行 ${res.skippedToolLines}${res.hasMore ? '，还有更多' : ''}）`
+        `已返回 ${res.charCount} 字符 (工具=${res.toolsMode || 'summary'}，跳过 ${res.skippedToolLines}${res.hasMore ? '，还有更多' : ''})`
       );
-      histSliceOutEl.textContent = res.text || '（该行范围无匹配内容，可勾选“包含工具调用”后重试）';
+      histSliceOutEl.textContent = res.text || '（该行范围无匹配内容，可切换工具模式后重试）';
       histSliceOutEl.classList.remove('hidden');
     } catch (err) {
       setStatus(histSliceStatus, 'err', `切片失败：${err.message}`);
@@ -1882,6 +2234,9 @@
 
   btnRefreshChains.addEventListener('click', loadChains);
   btnHistSearch.addEventListener('click', runHistorySearch);
+  btnHistChainDigests.addEventListener('click', () => runTimeline('chain', 'digests'));
+  btnHistTurns.addEventListener('click', () => runTimeline('single', 'turns'));
+  btnHistDigest.addEventListener('click', () => runTimeline('single', 'digest'));
   histQueryEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') runHistorySearch(); });
   btnHistSlice.addEventListener('click', () => runSlice());
   btnHistNext.addEventListener('click', () => {

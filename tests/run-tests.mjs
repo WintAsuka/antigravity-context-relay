@@ -11,6 +11,7 @@ import {
   PLUGIN_ROOT,
   findConversationDb,
   findTranscriptPaths,
+  getDigestPath,
 } from "../lib/paths.mjs";
 import {
   DEFAULT_CONFIG,
@@ -31,10 +32,16 @@ import {
 } from "../lib/prompt-loader.mjs";
 import { generateContextReport } from "../lib/context-report.mjs";
 import {
+  splitSummaryAndDigest,
+  extractObjectiveSkeleton,
+  buildEpisodeDigestDocument,
+} from "../lib/digest.mjs";
+import {
   searchTranscript,
   sliceTranscript,
   listHandoffChain,
   searchHandoffChain,
+  timelineHandoff,
 } from "../mcp/history-server.mjs";
 import { recordHandoffLink, listAllChains } from "../lib/chains.mjs";
 import {
@@ -85,24 +92,43 @@ function runSubprocess(scriptPath, { args = [], stdin = "", env = {} } = {}) {
 async function testConfigAndThresholds() {
   assert.equal(DEFAULT_CONFIG.mode, "continue");
   assert.equal(DEFAULT_CONFIG.thresholdMode, "budget_ratio");
-  assert.equal(DEFAULT_CONFIG.budgetRatio, 0.75);
+  assert.equal(DEFAULT_CONFIG.softBudgetRatio, 0.8);
+  assert.equal(DEFAULT_CONFIG.budgetRatio, 0.9);
+  assert.equal(DEFAULT_CONFIG.fixedSoftThresholdTokens, 160000);
+  assert.equal(DEFAULT_CONFIG.fixedThresholdTokens, 200000);
 
   const tmpDir = makeTempDir("ah-cfg-");
   try {
     const cfgPath = path.join(tmpDir, "config.json");
     const saved = writeConfig(
-      { mode: "remind_only", budgetRatio: 0.65, modelOverrides: { "claude-opus": 320000 } },
+      {
+        mode: "remind_only",
+        softBudgetRatio: 0.72,
+        budgetRatio: 0.85,
+        modelOverrides: {
+          "claude-opus": 320000,
+          "gemini-pro": { soft: 260000, hard: 300000 },
+        },
+      },
       cfgPath
     );
     assert.equal(saved.mode, "remind_only");
-    assert.equal(saved.budgetRatio, 0.65);
+    assert.equal(saved.softBudgetRatio, 0.72);
+    assert.equal(saved.budgetRatio, 0.85);
+    assert.deepEqual(saved.modelOverrides["gemini-pro"], { soft: 260000, hard: 300000 });
     const loaded = readConfig(cfgPath);
     assert.deepEqual(loaded, saved);
 
-    // Invalid mode falls back safely
-    const norm = normalizeConfig({ mode: "replace_delete", budgetRatio: 5 });
+    // Invalid values fall back safely and soft <= hard is enforced
+    const norm = normalizeConfig({ mode: "replace_delete", softBudgetRatio: 0.95, budgetRatio: 5 });
     assert.equal(norm.mode, "continue");
-    assert.equal(norm.budgetRatio, 0.75);
+    assert.equal(norm.budgetRatio, 0.9);
+    assert.equal(norm.softBudgetRatio, 0.9);
+
+    // Legacy single-point config compatibility
+    const legacy = normalizeConfig({ budgetRatio: 0.75 });
+    assert.equal(legacy.budgetRatio, 0.75);
+    assert.equal(legacy.softBudgetRatio, 0.75);
 
     const sampleReport = {
       model_id: "claude-opus-5-5-medium",
@@ -111,23 +137,55 @@ async function testConfigAndThresholds() {
       limit_tokens: 1000000,
     };
 
-    assert.equal(resolveThreshold(sampleReport, DEFAULT_CONFIG, "").threshold, 630000);
-    assert.equal(
-      resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, thresholdMode: "limit_ratio", budgetRatio: 0.5 }, "").threshold,
-      500000
+    const defResolved = resolveThreshold(sampleReport, DEFAULT_CONFIG, "");
+    assert.equal(defResolved.softThreshold, 672000);
+    assert.equal(defResolved.threshold, 756000);
+    assert.equal(defResolved.hasSoftZone, true);
+
+    const limResolved = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, thresholdMode: "limit_ratio", softBudgetRatio: 0.4, budgetRatio: 0.5 },
+      ""
     );
-    assert.equal(
-      resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, thresholdMode: "fixed", fixedThresholdTokens: 250000 }, "").threshold,
-      250000
+    assert.equal(limResolved.softThreshold, 400000);
+    assert.equal(limResolved.threshold, 500000);
+
+    const fixedResolved = resolveThreshold(
+      sampleReport,
+      {
+        ...DEFAULT_CONFIG,
+        thresholdMode: "fixed",
+        fixedSoftThresholdTokens: 210000,
+        fixedThresholdTokens: 250000,
+      },
+      ""
     );
-    assert.equal(
-      resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": 320000 } }, "").threshold,
-      320000
+    assert.equal(fixedResolved.softThreshold, 210000);
+    assert.equal(fixedResolved.threshold, 250000);
+
+    const numOverride = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": 320000 } },
+      ""
     );
+    assert.equal(numOverride.threshold, 320000);
+    assert.equal(numOverride.softThreshold, Math.floor(320000 * (0.8 / 0.9)));
+
+    const objOverride = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": { soft: 280000, hard: 340000 } } },
+      ""
+    );
+    assert.equal(objOverride.softThreshold, 280000);
+    assert.equal(objOverride.threshold, 340000);
+
     assert.equal(
       resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": 320000 } }, "150000").threshold,
       150000
     );
+    const rangeEnv = resolveThreshold(sampleReport, DEFAULT_CONFIG, "120000-150000");
+    assert.equal(rangeEnv.softThreshold, 120000);
+    assert.equal(rangeEnv.threshold, 150000);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -352,12 +410,17 @@ async function testMcpSearchSliceAndChain() {
           type: i % 3 === 2 ? "GENERIC" : i % 2 === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
           source: i % 2 === 0 ? "USER_EXPLICIT" : "MODEL",
           created_at: `2026-11-25T10:00:0${i}Z`,
-          content: i === 6 ? "Secret architectural decision: MAGIC_TOKEN_ALPHA is enabled." : `Normal turn ${i} ` + "x".repeat(300),
-          tool_outputs: i === 2 ? "HUGE_TOOL_DUMP ".repeat(100) : undefined,
+          content:
+            i === 6
+              ? "Secret architectural decision: MAGIC_TOKEN_ALPHA is enabled. 原生压缩测试。"
+              : `Normal turn ${i} ` + "x".repeat(300),
+          tool_calls: i === 2 ? [{ name: "edit_file", args: { Path: "src/app.mjs" } }] : undefined,
+          tool_outputs: i === 2 ? "HUGE_TOOL_DUMP ".repeat(120) : undefined,
         })
       );
     }
-    fs.writeFileSync(path.join(oldLogs, "transcript.jsonl"), lines.join("\n") + "\n", "utf8");
+    const oldTranscriptFile = path.join(oldLogs, "transcript.jsonl");
+    fs.writeFileSync(oldTranscriptFile, lines.join("\n") + "\n", "utf8");
     fs.writeFileSync(
       path.join(newLogs, "transcript.jsonl"),
       JSON.stringify({
@@ -369,11 +432,63 @@ async function testMcpSearchSliceAndChain() {
       "utf8"
     );
 
+    // Dual-section summary/digest splitter & objective skeleton extraction
+    const dualInput = [
+      "# 交接包",
+      "继续完成 B 模块",
+      "",
+      "<!-- EPISODE_DIGEST -->",
+      "## 本代经历与复盘",
+      "- 本代排查了原生压缩缺陷，确立了方案 A",
+    ].join("\n");
+    const splitRes = splitSummaryAndDigest(dualInput);
+    assert.equal(splitRes.hasEpisodeDigest, true);
+    assert.ok(splitRes.summaryContent.includes("继续完成 B 模块"));
+    assert.ok(!splitRes.summaryContent.includes("方案 A"));
+    assert.ok(splitRes.episodeDigest.includes("方案 A"));
+
+    const sk = await extractObjectiveSkeleton(oldTranscriptFile);
+    assert.equal(sk.stats.totalLines, 10);
+    assert.ok(sk.stats.userTurnCount >= 3);
+    assert.equal(sk.editedFiles.length, 1);
+
+    const oldDigestPath = getDigestPath(oldId);
+    fs.mkdirSync(path.dirname(oldDigestPath), { recursive: true });
+    fs.writeFileSync(
+      oldDigestPath,
+      buildEpisodeDigestDocument({
+        conversationId: oldId,
+        title: "核心任务",
+        generation: 0,
+        model: "Claude Opus 5.5 (Medium)",
+        modelDigestText: splitRes.episodeDigest,
+        skeleton: sk,
+      }),
+      "utf8"
+    );
+
+    // Search single transcript (FTS5 + digest priority + transcript line match + Chinese substring + multi-term AND)
     const searchRes = await searchTranscript({ conversationId: oldId, query: "MAGIC_TOKEN_ALPHA" });
-    assert.equal(searchRes.totalMatches, 1);
-    assert.equal(searchRes.matches[0].line, 7);
+    assert.equal(searchRes.totalMatches >= 1, true);
+    assert.equal(searchRes.matches[0].docKind, "digest");
     assert.ok(searchRes.matches[0].excerpt.includes("MAGIC_TOKEN_ALPHA"));
 
+    const rawLineSearch = await searchTranscript({
+      conversationId: oldId,
+      query: "MAGIC_TOKEN_ALPHA",
+      scope: "transcript",
+    });
+    assert.equal(rawLineSearch.matches[0].line, 7);
+    assert.ok(rawLineSearch.matches[0].excerpt.includes("MAGIC_TOKEN_ALPHA"));
+
+    const zhSearch = await searchTranscript({ conversationId: oldId, query: "压缩" });
+    assert.ok(zhSearch.totalMatches >= 1);
+    assert.equal(zhSearch.matches[0].docKind, "digest"); // Digest boosted above raw transcript
+
+    const multiTerm = await searchTranscript({ conversationId: oldId, query: "原生 缺陷" });
+    assert.ok(multiTerm.totalMatches >= 1);
+
+    // Test slice with includeTools='none' vs 'summary' + maxItemChars
     const sliceRes = await sliceTranscript({
       conversationId: oldId,
       startLine: 1,
@@ -384,6 +499,17 @@ async function testMcpSearchSliceAndChain() {
     assert.ok(sliceRes.text.length <= 900);
     assert.equal(sliceRes.hasMore, true);
     assert.ok(sliceRes.skippedToolLines >= 1);
+
+    const sliceSummaryRes = await sliceTranscript({
+      conversationId: oldId,
+      startLine: 1,
+      endLine: 5,
+      maxChars: 3000,
+      maxItemChars: 200,
+      includeTools: "summary",
+    });
+    assert.ok(sliceSummaryRes.text.includes("edit_file(app.mjs)"));
+    assert.ok(!sliceSummaryRes.text.includes("HUGE_TOOL_DUMP ".repeat(20)));
 
     const gen3Id = "33333333-3333-3333-3333-333333333333";
     const gen3Logs = path.join(fakeGemini, "antigravity", "brain", gen3Id, ".system_generated", "logs");
@@ -407,6 +533,8 @@ async function testMcpSearchSliceAndChain() {
       newTitle: "核心任务 (续1)",
       modelId: "claude-opus-5-5-medium",
       model: "Claude Opus 5.5 (Medium)",
+      digestPath: oldDigestPath,
+      stats: sk.stats,
     });
     recordHandoffLink({
       oldId: newId,
@@ -424,20 +552,47 @@ async function testMcpSearchSliceAndChain() {
     const chainRes = await listHandoffChain({ conversationId: gen3Id });
     assert.equal(chainRes.chainLength, 3);
     assert.equal(chainRes.chain[0].conversationId, oldId);
+    assert.equal(chainRes.chain[0].digestExists, true);
     assert.equal(chainRes.chain[1].conversationId, newId);
     assert.equal(chainRes.chain[2].conversationId, gen3Id);
     assert.equal(chainRes.chain[0].url, `conversation://${oldId}`);
 
-    // Cross-generation search starting from gen3 finds gen0 MAGIC_TOKEN_ALPHA
+    // Cross-generation search starting from gen3 finds gen0 MAGIC_TOKEN_ALPHA + filter tests
     const crossSearch = await searchHandoffChain({
       conversationId: gen3Id,
       query: "MAGIC_TOKEN_ALPHA",
     });
-    assert.equal(crossSearch.totalReturned, 1);
+    assert.ok(crossSearch.totalReturned >= 1);
     assert.equal(crossSearch.matches[0].conversationId, oldId);
     assert.equal(crossSearch.matches[0].generation, 0);
 
-    // Stdio JSON-RPC round-trip
+    const digestOnlySearch = await searchHandoffChain({
+      conversationId: gen3Id,
+      query: "方案 A",
+      scope: "digests",
+    });
+    assert.equal(digestOnlySearch.totalReturned, 1);
+    assert.equal(digestOnlySearch.matches[0].docKind, "digest");
+
+    const chatOnlyNoTool = await searchHandoffChain({
+      conversationId: gen3Id,
+      query: "HUGE_TOOL_DUMP",
+      scope: "transcript",
+      types: "chat_only",
+    });
+    assert.equal(chatOnlyNoTool.totalReturned, 0);
+
+    // Timeline API: chain digests + single turns
+    const tlChain = await timelineHandoff({ conversationId: gen3Id, scope: "chain", mode: "digests" });
+    assert.equal(tlChain.totalGenerations, 3);
+    assert.ok(tlChain.text.includes("核心任务"));
+    assert.ok(tlChain.text.includes("方案 A"));
+
+    const tlTurns = await timelineHandoff({ conversationId: oldId, scope: "single", mode: "turns" });
+    assert.ok(tlTurns.items.length >= 3);
+    assert.ok(tlTurns.text.includes("L7"));
+
+    // Stdio JSON-RPC round-trip (5 tools + compact default + json format)
     const rpcInput = [
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
       JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
@@ -448,7 +603,7 @@ async function testMcpSearchSliceAndChain() {
         method: "tools/call",
         params: {
           name: "handoff_search",
-          arguments: { conversationId: oldId, query: "MAGIC_TOKEN_ALPHA" },
+          arguments: { conversationId: oldId, query: "MAGIC_TOKEN_ALPHA", format: "json" },
         },
       }),
       JSON.stringify({
@@ -465,8 +620,17 @@ async function testMcpSearchSliceAndChain() {
         id: 5,
         method: "tools/call",
         params: {
+          name: "handoff_timeline",
+          arguments: { conversationId: gen3Id, scope: "chain", mode: "digests" },
+        },
+      }),
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
           name: "handoff_list_chain",
-          arguments: {},
+          arguments: { format: "json" },
         },
       }),
     ].join("\n") + "\n";
@@ -478,16 +642,21 @@ async function testMcpSearchSliceAndChain() {
     assert.equal(mcpRun.code, 0);
     assert.equal(mcpRun.stderr.trim(), "");
     const rpcLines = mcpRun.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
-    assert.equal(rpcLines.length, 5);
+    assert.equal(rpcLines.length, 6);
     assert.equal(typeof rpcLines[0].result.instructions, "string");
+    assert.ok(rpcLines[0].result.instructions.includes("handoff_timeline"));
     assert.ok(rpcLines[0].result.instructions.includes("handoff_search_chain"));
     assert.ok(rpcLines[0].result.instructions.includes("handoff_slice"));
-    assert.equal(rpcLines[1].result.tools.length, 4);
+    assert.equal(rpcLines[1].result.tools.length, 5);
     const callPayload = JSON.parse(rpcLines[2].result.content[0].text);
-    assert.equal(callPayload.totalMatches, 1);
-    const chainSearchPayload = JSON.parse(rpcLines[3].result.content[0].text);
-    assert.equal(chainSearchPayload.matches[0].conversationId, oldId);
-    const listAllPayload = JSON.parse(rpcLines[4].result.content[0].text);
+    assert.ok(callPayload.totalMatches >= 1);
+    const compactChainText = rpcLines[3].result.content[0].text;
+    assert.ok(compactChainText.includes("核心任务"));
+    assert.ok(compactChainText.includes("MAGIC_TOKEN_ALPHA"));
+    assert.ok(compactChainText.length < 6000);
+    const timelineText = rpcLines[4].result.content[0].text;
+    assert.ok(timelineText.includes("交接链历程总览"));
+    const listAllPayload = JSON.parse(rpcLines[5].result.content[0].text);
     assert.equal(listAllPayload.totalChains, 1);
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
@@ -597,10 +766,113 @@ async function testHooksAndHandoffScripts() {
   assert.ok(remindMsg.includes("[AUTO_HANDOFF_REMINDER]"));
   assert.ok(remindMsg.includes("handoff_search"));
 
-  // Stop hook evaluation & loop guards
+  // Soft-zone + hard-takeover dual-watermark tests (80% - 90% on 840k => 672k - 756k)
+  const softReport = {
+    ...fakeReport,
+    used_tokens: 680000,
+    compacted: false,
+  };
+  const evSoft = evaluateHandoffTrigger({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    config: DEFAULT_CONFIG,
+    state: {},
+    envThresholdRaw: "",
+  });
+  assert.equal(evSoft.shouldTrigger, true);
+  assert.equal(evSoft.triggerLevel, "soft");
+  assert.equal(evSoft.triggerReason, "soft_threshold");
+
+  const softAdvisoryMsg = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    resolved: evSoft.resolved,
+    config: DEFAULT_CONFIG,
+    triggerReason: evSoft.triggerReason,
+    triggerLevel: evSoft.triggerLevel,
+    promptInfo: getActivePromptInfo(),
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(softAdvisoryMsg.includes("[AUTO_HANDOFF_ADVISORY]"));
+  assert.ok(softAdvisoryMsg.includes("自主择机交接提示"));
+
+  const softRemindMsg = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    resolved: evSoft.resolved,
+    config: { ...DEFAULT_CONFIG, mode: "remind_only" },
+    triggerReason: evSoft.triggerReason,
+    triggerLevel: evSoft.triggerLevel,
+    promptInfo: getActivePromptInfo(),
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(softRemindMsg.includes("[AUTO_HANDOFF_SOFT_REMINDER]"));
+
+  // Second PreInvocation inside soft zone does not spam again
+  const evSoftRepeat = evaluateHandoffTrigger({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: { ...softReport, used_tokens: 740000 },
+    config: DEFAULT_CONFIG,
+    state: {
+      "11111111-1111-1111-1111-111111111111": {
+        softLastTokens: 680000,
+        softTriggeredAt: "2026-11-26T00:00:00Z",
+      },
+    },
+    envThresholdRaw: "",
+  });
+  assert.equal(evSoftRepeat.shouldTrigger, false);
+  assert.equal(evSoftRepeat.reason, "soft-already-notified");
+
+  // Crossing into hard zone after soft triggers immediately even if delta < retriggerDeltaTokens
+  const evCrossHard = evaluateHandoffTrigger({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: { ...softReport, used_tokens: 760000 },
+    config: { ...DEFAULT_CONFIG, retriggerDeltaTokens: 120000 },
+    state: {
+      "11111111-1111-1111-1111-111111111111": {
+        softLastTokens: 740000,
+        softTriggeredAt: "2026-11-26T00:00:00Z",
+      },
+    },
+    envThresholdRaw: "",
+  });
+  assert.equal(evCrossHard.shouldTrigger, true);
+  assert.equal(evCrossHard.triggerLevel, "hard");
+
+  // Already handed off suppresses PreInvocation too
+  const evAlreadyHandedOff = evaluateHandoffTrigger({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: { ...softReport, used_tokens: 780000 },
+    config: DEFAULT_CONFIG,
+    state: {
+      "11111111-1111-1111-1111-111111111111": {
+        handoffAt: "2026-11-26T00:05:00Z",
+      },
+    },
+    envThresholdRaw: "",
+  });
+  assert.equal(evAlreadyHandedOff.shouldTrigger, false);
+  assert.equal(evAlreadyHandedOff.reason, "already-handed-off");
+
+  // Stop hook must NOT force takeover inside soft zone
+  const stopInSoft = evaluateHookDecision({
+    payload: { hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", continuationActive: false },
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    config: DEFAULT_CONFIG,
+    state: {},
+    envThresholdRaw: "",
+  });
+  assert.equal(stopInSoft.shouldTrigger, false);
+  assert.equal(stopInSoft.reason, "stop-soft-zone-only");
+
+  // Stop hook evaluation & loop guards (hard zone >= 756k)
   const stopReport = {
     ...fakeReport,
-    used_tokens: 700000,
+    used_tokens: 770000,
     compacted: false,
   };
   const stopShouldRun = evaluateHookDecision({
@@ -613,6 +885,7 @@ async function testHooksAndHandoffScripts() {
   });
   assert.equal(stopShouldRun.shouldTrigger, true);
   assert.equal(stopShouldRun.isStop, true);
+  assert.equal(stopShouldRun.triggerLevel, "hard");
   const stopOut = buildHookOutput({ isStop: true, systemMessage: "pause and handoff" });
   assert.deepEqual(stopOut, { decision: "continue", reason: "pause and handoff" });
 
@@ -704,6 +977,8 @@ async function testHooksAndHandoffScripts() {
     fullExists: false,
     compacted: false,
   });
+  assert.ok(promptPreview.includes("第一目的是明确"));
+  assert.ok(promptPreview.includes("继续推进未完成任务"));
   assert.ok(promptPreview.includes("handoff_search"));
   assert.ok(promptPreview.includes("handoff_search_chain"));
   assert.ok(promptPreview.includes("handoff_list_chain"));
@@ -759,6 +1034,8 @@ async function testStaticHygieneAndSyntax() {
     "lib/paths.mjs",
     "lib/chains.mjs",
     "lib/config.mjs",
+    "lib/digest.mjs",
+    "lib/history-index.mjs",
     "lib/prompt-loader.mjs",
     "lib/context-report.mjs",
     "mcp/history-server.mjs",

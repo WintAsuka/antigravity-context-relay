@@ -26,7 +26,12 @@ import {
 } from '../../lib/prompt-loader.mjs';
 import { generateContextReport } from '../../lib/context-report.mjs';
 import { getChainForConversation, listAllChains } from '../../lib/chains.mjs';
-import { searchTranscript, sliceTranscript, searchHandoffChain } from '../../mcp/history-server.mjs';
+import {
+  searchTranscript,
+  sliceTranscript,
+  searchHandoffChain,
+  timelineHandoff,
+} from '../../mcp/history-server.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '..', '..');
@@ -352,12 +357,18 @@ app.api('/api/history/search', async (data) => {
   const scope = String(data?.scope || 'single').trim();
   const convId = String(data?.conversationId || '').trim();
   const includeFull = data?.includeFull === '1' || data?.includeFull === 'true' || data?.includeFull === true;
+  const searchScope = String(data?.searchScope || 'all').trim();
+  const types = String(data?.types || '').trim();
+  const order = String(data?.order || 'relevance').trim();
   try {
     if (scope === 'chain') {
       return await searchHandoffChain({
         conversationId: UUID_RE.test(convId) ? convId : '',
         query,
         includeFull,
+        scope: searchScope,
+        types,
+        order,
         maxResults: 20,
       });
     }
@@ -366,6 +377,9 @@ app.api('/api/history/search', async (data) => {
         conversationId: '*',
         query,
         includeFull,
+        scope: searchScope,
+        types,
+        order,
         maxResults: 20,
       });
     }
@@ -376,10 +390,33 @@ app.api('/api/history/search', async (data) => {
       conversationId: convId,
       query,
       includeFull,
+      scope: searchScope,
+      types,
+      order,
       limit: 15,
     });
   } catch (err) {
     return jsonResponse({ error: err.message || 'Search failed' }, 400);
+  }
+}, 'GET');
+
+app.api('/api/history/timeline', async (data) => {
+  const convId = String(data?.conversationId || '').trim();
+  if (convId && !UUID_RE.test(convId)) {
+    return jsonResponse({ error: '请选择有效的对话 ID' }, 400);
+  }
+  try {
+    return await timelineHandoff({
+      conversationId: convId,
+      scope: String(data?.scope || 'chain').trim(),
+      mode: String(data?.mode || '').trim(),
+      reverse: data?.reverse === '1' || data?.reverse === 'true' || data?.reverse === true,
+      offset: Number(data?.offset) || 0,
+      limit: Number(data?.limit) || 40,
+      maxChars: Number(data?.maxChars) || 9000,
+    });
+  } catch (err) {
+    return jsonResponse({ error: err.message || 'Timeline failed' }, 400);
   }
 }, 'GET');
 
@@ -388,13 +425,23 @@ app.api('/api/history/slice', async (data) => {
   if (!UUID_RE.test(convId)) {
     return jsonResponse({ error: '请选择有效的对话 ID' }, 400);
   }
+  const rawTools = data?.includeTools;
+  const includeTools =
+    rawTools === 'none' || rawTools === 'summary' || rawTools === 'full'
+      ? rawTools
+      : rawTools === '1' || rawTools === 'true' || rawTools === true
+        ? 'full'
+        : rawTools === '0' || rawTools === 'false' || rawTools === false
+          ? 'none'
+          : 'summary';
   try {
     return await sliceTranscript({
       conversationId: convId,
       startLine: Number(data?.startLine) || 1,
       endLine: data?.endLine ? Number(data.endLine) : undefined,
-      maxChars: Number(data?.maxChars) || 4000,
-      includeTools: data?.includeTools === '1' || data?.includeTools === 'true' || data?.includeTools === true,
+      maxChars: Number(data?.maxChars) || 4500,
+      maxItemChars: Number(data?.maxItemChars) || 1500,
+      includeTools,
       includeThinking: data?.includeThinking === '1' || data?.includeThinking === 'true' || data?.includeThinking === true,
       includeFull: data?.includeFull === '1' || data?.includeFull === 'true' || data?.includeFull === true,
     });

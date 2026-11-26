@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getStatePath, findTranscriptPaths } from "../lib/paths.mjs";
+import { getStatePath, findTranscriptPaths, getDigestPath } from "../lib/paths.mjs";
 import { readConfig } from "../lib/config.mjs";
 import { generateContextReport } from "../lib/context-report.mjs";
-import { recordHandoffLink } from "../lib/chains.mjs";
+import { getChainForConversation, recordHandoffLink } from "../lib/chains.mjs";
+import {
+  buildEpisodeDigestDocument,
+  extractObjectiveSkeleton,
+  splitSummaryAndDigest,
+} from "../lib/digest.mjs";
+import { syncIndexForNodes } from "../lib/history-index.mjs";
 import {
   getActivePromptInfo,
   bindConversationTemplate,
@@ -41,7 +47,7 @@ export function buildHandoffPrompt({
 }) {
   const lines = [
     `这是从上一轮对话（[${origTitle}](conversation://${currentId})，ID: \`${currentId}\`）无缝交接过来的续接会话。`,
-    `请先完整阅读以下交接大总结（完整存档路径：\`${absSummaryPath}\`），确认当前状态、已完成改动、决策约束与未完成事项后，直接按“未完成事项与下一步动作”继续推进。`,
+    `请先完整阅读以下交接大总结（完整存档路径：\`${absSummaryPath}\`）。**你的第一目的是明确“原始目标 / 初代总目标”与用户核心硬约束，锚定当前所处阶段与中断现场后，立即按规划大纲与“下一步立即动作”继续推进未完成任务（禁止偏离总目标、推翻已有进展或只停留在复述总结）**。`,
     "",
     `> [!NOTE] 旧对话记录与防爆上下文规则`,
     `> - 旧对话 ID：\`${currentId}\``,
@@ -56,7 +62,7 @@ export function buildHandoffPrompt({
 
   lines.push(
     `> - **何时回查**：若下文总结未能覆盖当前所需的早期原话、决策缘由、参数或报错细节，**请勿凭记忆猜测或直接回答“未记录”**，先通过 MCP 工具查证后再作答（工作区代码现状仍以实时读取文件为准）。`,
-    `> - **禁止直接读取旧对话 transcript 全文**。请按需分步回查：涉及多代或祖代对话时，优先用 \`handoff_list_chain(conversationId="${currentId}")\` 确认链路，或直接用 \`handoff_search_chain(conversationId="${currentId}", query="...")\` 跨全链检索（单轮定位用 \`handoff_search\`；若工具参数/返回被省略可加 \`includeFull: true\`），定位行号后再用 \`handoff_slice(conversationId=..., startLine=..., endLine=...)\` 切片读取。`
+    `> - **禁止直接读取旧对话 transcript 全文**。推荐渐进回查漏斗：1) \`handoff_timeline(conversationId="${currentId}", scope="chain")\` 免猜词纵览各代「本代历程档案」（或 \`handoff_list_chain\` 查看完整谱系）；2) \`handoff_search_chain(conversationId="${currentId}", query="...")\` / \`handoff_search\`（支持 \`types="chat_only"\`、\`scope="digests"\`、\`order="newest"\`）；3) \`handoff_slice\` 按窄范围切原文。`
   );
 
   if (compacted) {
@@ -72,6 +78,7 @@ export function buildHandoffPrompt({
 function parseArgs(argv) {
   const opts = {
     summaryFile: "",
+    digestFile: "",
     model: "",
     template: "",
     conversationId: "",
@@ -82,6 +89,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--summary-file" && i + 1 < argv.length) {
       opts.summaryFile = argv[++i];
+    } else if (arg === "--digest-file" && i + 1 < argv.length) {
+      opts.digestFile = argv[++i];
     } else if (arg === "--model" && i + 1 < argv.length) {
       opts.model = argv[++i];
     } else if ((arg === "--template" || arg === "-t") && i + 1 < argv.length) {
@@ -239,9 +248,26 @@ async function main() {
   if (!fs.existsSync(absSummaryPath)) {
     throw new Error(`Summary file not found: ${absSummaryPath}`);
   }
-  const summaryContent = fs.readFileSync(absSummaryPath, "utf8").trim();
-  if (!summaryContent) {
+  const rawSummaryFileText = fs.readFileSync(absSummaryPath, "utf8").trim();
+  if (!rawSummaryFileText) {
     throw new Error(`Summary file is empty: ${absSummaryPath}`);
+  }
+  const split = splitSummaryAndDigest(rawSummaryFileText);
+  const summaryContent = split.summaryContent;
+  let modelDigestText = split.episodeDigest;
+  if (opts.digestFile) {
+    const absDigestInput = path.resolve(opts.digestFile);
+    if (fs.existsSync(absDigestInput)) {
+      const explicitDigest = fs.readFileSync(absDigestInput, "utf8").trim();
+      if (explicitDigest) modelDigestText = explicitDigest;
+    }
+  }
+  if (split.hasEpisodeDigest && summaryContent) {
+    try {
+      fs.writeFileSync(absSummaryPath, summaryContent + "\n", "utf8");
+    } catch {
+      // Non-fatal
+    }
   }
 
   const baseUrl = normalizeBaseUrl(process.env.ANTIGRAVITY_LS_ADDRESS);
@@ -286,6 +312,41 @@ async function main() {
   const tags = Array.from(new Set([...existingTags, "handoff"]));
 
   const transcriptInfo = findTranscriptPaths(currentId, report?.app_dir || "");
+  const sourceTranscriptPath = transcriptInfo.exists
+    ? transcriptInfo.transcriptPath
+    : transcriptInfo.fullExists
+      ? transcriptInfo.fullTranscriptPath
+      : "";
+  const skeleton = await extractObjectiveSkeleton(sourceTranscriptPath);
+  const prevChainInfo = getChainForConversation(
+    currentId,
+    report?.app_dir || transcriptInfo.appDir || ""
+  );
+  const curNodeInChain = (prevChainInfo.chain || []).find(
+    (n) => n.conversationId.toLowerCase() === currentId.toLowerCase()
+  );
+  const currentGeneration = curNodeInChain ? curNodeInChain.generation : 0;
+
+  const digestPath = getDigestPath(currentId);
+  if (digestPath) {
+    try {
+      fs.mkdirSync(path.dirname(digestPath), { recursive: true });
+      const digestDoc = buildEpisodeDigestDocument({
+        conversationId: currentId,
+        title: origTitle,
+        generation: currentGeneration,
+        model: report && !report.error ? String(report.model || report.model_id || "") : "",
+        handoffAt: new Date().toISOString(),
+        modelDigestText,
+        skeleton,
+        summaryPath: absSummaryPath,
+      });
+      fs.writeFileSync(digestPath, digestDoc, "utf8");
+    } catch {
+      // Non-fatal
+    }
+  }
+
   const handoffPrompt = buildHandoffPrompt({
     origTitle,
     currentId,
@@ -372,10 +433,22 @@ async function main() {
     oldTranscriptPath: transcriptInfo.transcriptPath,
     oldFullTranscriptPath: transcriptInfo.fullTranscriptPath,
     summaryPath: absSummaryPath,
+    digestPath,
+    stats: skeleton?.stats || null,
     templateId: activePrompt.id,
     templateName: activePrompt.name,
     compacted: Boolean(report?.compacted),
   });
+
+  try {
+    const updatedChain = getChainForConversation(
+      newConversationId,
+      report?.app_dir || transcriptInfo.appDir || ""
+    );
+    await syncIndexForNodes(updatedChain.chain || []);
+  } catch {
+    // Index warm-up is best-effort
+  }
 
   console.log(
     JSON.stringify({
@@ -394,6 +467,8 @@ async function main() {
       },
       transcriptPath: transcriptInfo.transcriptPath,
       summaryPath: absSummaryPath,
+      digestPath,
+      hasModelDigest: Boolean(modelDigestText),
       link: `[${newTitle}](conversation://${newConversationId})`,
     })
   );

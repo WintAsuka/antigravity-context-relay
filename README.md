@@ -4,7 +4,17 @@
 
 A **standalone, zero-dependency** context monitor, dynamic auto-handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop & CLI).
 
-Instead of waiting for Antigravity's lossy native checkpoint compaction ("compaction amnesia") to overwrite early decisions and constraints, Auto Handoff monitors live token accounting inside the side panel, pauses mid-task or at turn end before compaction hits, writes a structured handoff summary that preserves your original goal, constraints, outline, references, and verbatim last user prompt, and spawns a clean continuation conversation (`<Title> (续1)`) that inherits the original title, model, project, permissions, and template binding.
+**Project Goal**: Make **long-running autonomous task execution** in Antigravity reliable across **multi-million-token workflows (2M–3M+ cumulative tokens)**. Instead of letting Antigravity's opaque native compaction overwrite earlier context mid-run and derail multi-phase work, Auto Handoff turns long tasks into a clean, inspectable chain of continuation sessions (`<Title> (续1)` → `(续2)` → …) so unattended runs stay on track.
+
+## Why Auto Handoff (vs. Native Compaction)
+
+| Dimension | Antigravity Native Compaction | Antigravity Auto Handoff |
+|---|---|---|
+| **Handoff Threshold** | Hard-coded policy caps per model profile (often 128K / 256K / 512K) that frequently ignore custom overrides. | Fully user-controlled **Soft Advisory → Hard Takeover** zones (e.g. `80% – 90%`) or single-point caps via side panel or `config.json`: `%` of `request_budget_tokens`, `%` of native window, fixed token range, and per-model overrides (`modelOverrides`). |
+| **Summary Prompt Freedom** | Locked internal prompt templates (some profiles delegate summarization to smaller models or inject self-limiting `RESUME RULES` telling the agent not to re-read files or run `git diff`). | 4 built-in scenario presets + unlimited custom templates stored in `~/.gemini/auto-handoff/prompts/`, editable in the side panel, selectable via `/handoff <template>`, and inherited across `(续N)` chains. |
+| **History & Lineage Protection** | Evicts raw tool outputs from active history; repeated compactions cause `summary(summary)` drift until early segments are effectively lost. | Never mutates raw transcripts. Persists full lineage in `~/.gemini/auto-handoff/chains.json` and exposes `handoff_list_chain` / `handoff_search_chain` / `handoff_search` / `handoff_slice` MCP tools (with a `PreToolUse` full-read guard) for lossless on-demand recall. |
+| **Prefix Cache & Cost Behavior** | Rewrites earlier prompt history in-place mid-session, immediately invalidating prefix caches (`cache_read_tokens → 0`) and often triggering redundant full-file re-reads. | Keeps prefix append-only and cache-stable throughout each generation; cleanly rolls over at your chosen sweet-spot watermark with exact file/line maps so the next generation avoids blind re-read thrashing. |
+| **Long-Horizon Relay** | Can stall mid-loop or drift off constraints after repeated inline checkpoints. | Automatically pauses mid-task (`PreInvocation`) or at turn end (`Stop`), writes an anchored summary, spawns `<Title> (续N)` inheriting title/model/project/permissions, and dispatches the continuation prompt immediately. |
 
 ## Key Features
 
@@ -13,7 +23,7 @@ Instead of waiting for Antigravity's lossy native checkpoint compaction ("compac
 - **Zero-Lag Mid-Task & Turn-End Detection**:
   - **Live tail-step accounting**: `lib/context-report.mjs` counts newly completed `PLANNER_RESPONSE` and tool outputs written to SQLite after the last `gen_metadata` snapshot so `PreInvocation` detects crossings immediately after heavy tool calls.
   - **`PreInvocation` + `Stop` dual guard**: Pauses in-progress tool loops mid-task (`PreInvocation`) and catches final-reply crossings (`Stop` on `NO_TOOL_CALL`) before waiting for another user message.
-- **Configurable Dynamic Thresholds**: Trigger by `% of request_budget_tokens` (default `75%`), `% of native limit_tokens`, fixed token ceiling, or per-model overrides, plus optional `compacted` fallback trigger (`continue` or `remind_only` mode).
+- **Configurable Dual-Watermark Trigger Zones**: Configure a **Soft Advisory → Hard Takeover** interval (default `80% – 90%` of `request_budget_tokens`) across `% of request_budget_tokens`, `% of native limit_tokens`, fixed token ceilings (`fixedSoftThresholdTokens` – `fixedThresholdTokens`), or per-model overrides (`modelOverrides` supporting both numbers and `{ soft, hard }`). Entering the soft zone nudges the agent once (without interrupting mid-step edits) so it can finish the current milestone and proactively hand off cleanly; crossing the hard threshold or triggering native `compacted=true` immediately enforces takeover via `PreInvocation` + `Stop` (`continue` or `remind_only` mode). Set soft equal to hard to collapse back to single-point triggering.
 - **Multi-Template Prompt Manager & Chain Inheritance**:
   - Ships with **4 built-in scenario presets**:
     - `default`: General-purpose structured template (anchored root goal, hard constraints, verbatim last user input, plan checklist, file/line map, dead ends, references, and next step).
@@ -55,16 +65,19 @@ All settings can be edited visually in the side panel or directly in `config.jso
 |---|---|---|
 | `mode` | `"continue"` | `"continue"` (auto-create continuation chat) or `"remind_only"` (notify only) |
 | `thresholdMode` | `"budget_ratio"` | `"budget_ratio"`, `"limit_ratio"`, or `"fixed"` |
-| `budgetRatio` | `0.75` | Trigger ratio (`0.1` – `1.0`) when using ratio modes |
-| `fixedThresholdTokens` | `200000` | Token ceiling when `thresholdMode` is `"fixed"` |
+| `softBudgetRatio` | `0.8` | Soft advisory ratio (`0.1` – `1.0`, `<= budgetRatio`); set equal to `budgetRatio` for single-point triggering |
+| `budgetRatio` | `0.9` | Hard takeover ratio (`0.1` – `1.0`) when using ratio modes |
+| `fixedSoftThresholdTokens` | `160000` | Soft advisory token threshold when `thresholdMode` is `"fixed"` |
+| `fixedThresholdTokens` | `200000` | Hard takeover token ceiling when `thresholdMode` is `"fixed"` |
 | `fallbackThresholdTokens` | `200000` | Fallback if neither budget nor limit can be resolved |
 | `minThresholdTokens` | `80000` | Minimum threshold floor for ratio-based budgets |
-| `retriggerDeltaTokens` | `30000` | Cooldown token delta before reminding again in the same session |
+| `retriggerDeltaTokens` | `30000` | Cooldown token delta before re-triggering hard takeover in the same session |
 | `handoffOnCompacted` | `true` | Immediately trigger handoff if native compaction (`compacted=true`) is detected |
-| `modelOverrides` | `{}` | Map of model ID/name pattern -> exact token threshold |
+| `modelOverrides` | `{}` | Map of model ID/name pattern -> number (hard threshold, soft scaled) or `{ "soft": N, "hard": M }` |
 
 Environment overrides:
-- `AUTO_HANDOFF_THRESHOLD`: Force an explicit numeric token threshold.
+- `AUTO_HANDOFF_THRESHOLD`: Force an explicit numeric token threshold (or `"soft-hard"` range like `"120000-150000"`).
+- `AUTO_HANDOFF_SOFT_THRESHOLD`: Optional explicit soft advisory token threshold when `AUTO_HANDOFF_THRESHOLD` is a single number.
 - `AUTO_HANDOFF_DRY_RUN=1`: Evaluate threshold without writing `.state.json`.
 
 ## Testing

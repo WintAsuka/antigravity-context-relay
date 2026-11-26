@@ -66,34 +66,73 @@ export function evaluateHandoffTrigger({
   }
 
   const resolved = resolveThreshold(report, config, envThresholdRaw);
-  const usedTokens = report.used_tokens;
-  const hitThreshold = usedTokens >= resolved.threshold;
-  const hitCompacted = Boolean(config.handoffOnCompacted && report.compacted);
+  const prev = state[conversationId];
+  if (prev?.handoffAt) {
+    return { shouldTrigger: false, reason: "already-handed-off", resolved };
+  }
 
-  if (!hitThreshold && !hitCompacted) {
+  const usedTokens = report.used_tokens;
+  const hitHard = usedTokens >= resolved.threshold;
+  const hitCompacted = Boolean(config.handoffOnCompacted && report.compacted);
+  const hitSoft =
+    !hitHard &&
+    !hitCompacted &&
+    Boolean(resolved.hasSoftZone) &&
+    usedTokens >= resolved.softThreshold;
+
+  if (!hitHard && !hitCompacted && !hitSoft) {
     return { shouldTrigger: false, reason: "below-threshold", resolved };
   }
 
-  const prev = state[conversationId];
+  if (hitSoft) {
+    if (prev?.softTriggeredAt || typeof prev?.softLastTokens === "number") {
+      return {
+        shouldTrigger: false,
+        reason: "soft-already-notified",
+        triggerLevel: "soft",
+        resolved,
+      };
+    }
+    return {
+      shouldTrigger: true,
+      triggerLevel: "soft",
+      triggerReason: "soft_threshold",
+      hitSoft: true,
+      hitHard: false,
+      hitThreshold: false,
+      hitCompacted: false,
+      resolved,
+    };
+  }
+
   const retriggerDelta = Number(config.retriggerDeltaTokens) || 30000;
   const newlyCompacted = hitCompacted && !prev?.compactedTriggered;
 
   if (prev && typeof prev.lastTokens === "number" && !newlyCompacted) {
     if (usedTokens < prev.lastTokens + retriggerDelta) {
-      return { shouldTrigger: false, reason: "retrigger-cooldown", resolved };
+      return {
+        shouldTrigger: false,
+        reason: "retrigger-cooldown",
+        triggerLevel: "hard",
+        resolved,
+      };
     }
   }
 
-  const triggerReason = hitCompacted && !hitThreshold
-    ? "compacted"
-    : hitCompacted
-      ? "threshold+compacted"
-      : "threshold";
+  const triggerReason =
+    hitCompacted && !hitHard
+      ? "compacted"
+      : hitCompacted
+        ? "threshold+compacted"
+        : "threshold";
 
   return {
     shouldTrigger: true,
+    triggerLevel: "hard",
     triggerReason,
-    hitThreshold,
+    hitSoft: false,
+    hitHard,
+    hitThreshold: hitHard,
     hitCompacted,
     resolved,
   };
@@ -105,6 +144,7 @@ export function buildSystemMessage({
   resolved,
   config,
   triggerReason,
+  triggerLevel = "hard",
   promptInfo,
   transcriptPath,
   handoffScriptPath,
@@ -113,6 +153,13 @@ export function buildSystemMessage({
   const budgetTokens = report.request_budget_tokens || "未知";
   const limitTokens = report.limit_tokens || "未知";
   const modelLabel = String(report.model || report.model_id || "未知模型");
+  const isSoft = triggerLevel === "soft";
+  const hardThreshold = resolved.threshold;
+  const softThreshold = resolved.softThreshold ?? hardThreshold;
+  const hasSoftZone = Boolean(resolved.hasSoftZone && softThreshold < hardThreshold);
+  const thresholdSpan = hasSoftZone
+    ? `软提醒 ${softThreshold} / 硬接管 ${hardThreshold}`
+    : `阈值 ${hardThreshold}`;
   const compactedNote = report.compacted
     ? " ⚠️ 检测到当前对话已触发原生压缩（compacted=true），为防止进一步失忆，建议立即交接。"
     : "";
@@ -121,9 +168,17 @@ export function buildSystemMessage({
     const compactedRecallHint = report.compacted
       ? ` 如需找回被原生压缩折叠的当前会话早期原文，可调用 \`handoff_search(conversationId="${conversationId}", query="...")\` + \`handoff_slice\` 按需检索。`
       : "";
+    if (isSoft) {
+      const runway = Math.max(0, hardThreshold - usedTokens);
+      return (
+        `[AUTO_HANDOFF_SOFT_REMINDER] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
+        `（已进入软提醒区间：${thresholdSpan}，来源 ${resolved.source}；距硬线还剩 ${runway} tokens；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}）。` +
+        ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请先顺利完成当前正在处理的子任务收尾，并在本次回复末尾温和提示用户上下文已进入可交接区间，可在合适时机发送 \`/handoff\` 或点击侧边栏按钮手动交接。`
+      );
+    }
     return (
       `[AUTO_HANDOFF_REMINDER] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
-      `（触发阈值 ${resolved.threshold}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
+      `（触发${hasSoftZone ? `硬阈值 ${hardThreshold}，软线 ${softThreshold}` : `阈值 ${hardThreshold}`}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
       `${compactedNote}` +
       ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请在本次回复末尾简要提醒用户当前上下文水位已达交接阈值，可发送 \`/handoff\` 或点击侧边栏按钮手动触发交接。` +
       compactedRecallHint
@@ -134,12 +189,26 @@ export function buildSystemMessage({
     ? `${promptInfo.name}（${promptInfo.builtin ? "内置预设" : "自定义模板"}：\`${promptInfo.path}\`）`
     : `${promptInfo?.isCustom ? "自定义模板" : "默认模板"}：\`${promptInfo?.path}\``;
 
+  if (isSoft) {
+    const runway = Math.max(0, hardThreshold - usedTokens);
+    return (
+      `[AUTO_HANDOFF_ADVISORY] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
+      `（已进入软提醒区间：${thresholdSpan}，来源 ${resolved.source}；距硬接管还剩约 ${runway} tokens；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}）。` +
+      ` 本条为【自主择机交接提示】，只提醒一次：` +
+      `请勿在子任务做到一半时强行打断，允许你先完成当前正在收尾的代码改动、验证或局部步骤；` +
+      `当当前阶段告一段落、或准备开启下一块大任务前（以及剩余缓冲耗尽前），请主动按 \`handoff\` skill 流程自主发起交接（若继续推进并在达到硬接管阈值 ${hardThreshold} tokens 或触发原生压缩时，系统将强制暂停接管）：` +
+      `1) 读取当前生效模板（${promptLabel}），将高保真结构化大总结与文末 \`<!-- EPISODE_DIGEST -->\` 写入当前会话 scratch 目录下的 \`handoff_summary.md\`（附原对话 ID \`${conversationId}\` 与旧日志路径 \`${transcriptPath}\`，禁止整文件读取旧 transcript）；` +
+      `2) 执行 \`node "${handoffScriptPath}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
+      `3) 在回复中返回可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\`，并结束当前旧对话。`
+    );
+  }
+
   return (
     `[AUTO_HANDOFF_TRIGGERED] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
-    `（动态阈值 ${resolved.threshold}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
+    `（动态${thresholdSpan}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
     `${compactedNote}` +
     ` 请立即暂停当前正在进行中的任务（即使任务只做到一半，也禁止继续修改代码、执行测试/检索或输出长篇正文），并立即按 \`handoff\` skill 流程完成交接：` +
-    `1) 读取当前生效的总结模板（${promptLabel}），将高保真结构化大总结写入当前会话 scratch 目录下的 \`handoff_summary.md\`（务必写清当前中断现场、已完成进度、未完成待办、原对话 ID \`${conversationId}\` 与旧记录路径 \`${transcriptPath}\`，并禁止在新对话直接整文件读取旧 transcript）；` +
+    `1) 读取当前生效的总结模板（${promptLabel}），将高保真结构化大总结写入当前会话 scratch 目录下的 \`handoff_summary.md\`（包含给下一代的接手包与文末 \`<!-- EPISODE_DIGEST -->\` 本代历程档案，由脚本自动拆存归档不占用下代上下文；务必写清中断现场、未完成待办、原对话 ID \`${conversationId}\` 与旧记录路径 \`${transcriptPath}\`，禁止整文件读取旧 transcript）；` +
     `2) 执行 \`node "${handoffScriptPath}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
     `3) 在回复中返回可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\`，并停止在当前旧对话继续推进原任务。`
   );
@@ -179,6 +248,16 @@ export function evaluateHookDecision({
     state,
     envThresholdRaw,
   });
+
+  if (isStop && evalResult.triggerLevel === "soft") {
+    return {
+      shouldTrigger: false,
+      reason: "stop-soft-zone-only",
+      triggerLevel: "soft",
+      resolved: evalResult.resolved,
+      isStop: true,
+    };
+  }
 
   return {
     ...evalResult,
@@ -246,13 +325,21 @@ async function main() {
 
   if (!isDryRun) {
     const prev = state[conversationId] || {};
-    state[conversationId] = {
-      ...prev,
-      lastTokens: report.used_tokens,
-      triggeredAt: new Date().toISOString(),
-      triggeredReason: evalResult.triggerReason,
-      compactedTriggered: Boolean(prev.compactedTriggered || evalResult.hitCompacted),
-    };
+    if (evalResult.triggerLevel === "soft") {
+      state[conversationId] = {
+        ...prev,
+        softLastTokens: report.used_tokens,
+        softTriggeredAt: new Date().toISOString(),
+      };
+    } else {
+      state[conversationId] = {
+        ...prev,
+        lastTokens: report.used_tokens,
+        triggeredAt: new Date().toISOString(),
+        triggeredReason: evalResult.triggerReason,
+        compactedTriggered: Boolean(prev.compactedTriggered || evalResult.hitCompacted),
+      };
+    }
     try {
       fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n", "utf8");
     } catch {
@@ -269,6 +356,7 @@ async function main() {
     resolved: evalResult.resolved,
     config,
     triggerReason: evalResult.triggerReason,
+    triggerLevel: evalResult.triggerLevel,
     promptInfo,
     transcriptPath,
     handoffScriptPath,

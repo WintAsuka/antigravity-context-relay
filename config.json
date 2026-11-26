@@ -1,7 +1,9 @@
 {
   "mode": "continue",
   "thresholdMode": "budget_ratio",
-  "budgetRatio": 0.75,
+  "softBudgetRatio": 0.8,
+  "budgetRatio": 0.9,
+  "fixedSoftThresholdTokens": 160000,
   "fixedThresholdTokens": 200000,
   "fallbackThresholdTokens": 200000,
   "minThresholdTokens": 80000,
