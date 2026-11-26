@@ -1,0 +1,30 @@
+{
+  "auto-handoff": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/check-threshold.js",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/check-threshold.js",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/guard-transcript.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "auto-handoff",
+  "displayName": "Auto Handoff (上下文监控与自动交接)",
+  "title": "Auto Handoff",
+  "description": "Live context window monitor, configurable dynamic handoff threshold, structured continuation conversations, and transcript search/slice MCP tools.",
+  "version": "2.0.0",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/handoff 生成当前对话的结构化大总结并无缝开启继承标题的新对话",
+    "检查当前对话上下文水位与原生压缩状态",
+    "打开 Auto Handoff 侧边栏调整触发阈值或总结提示词"
+  ]
+}

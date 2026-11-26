@@ -1,0 +1,1945 @@
+<!doctype html>
+<!--
+  Auto Handoff & Context Sidecar Panel
+  Context monitor grid, category breakdown, and file list UI derived in part from
+  antigravity-desktop-context (https://github.com/dimitr-io/antigravity-desktop-context),
+  Copyright (c) 2026 Dimitrios Ioannidis, licensed under the MIT License.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Handoff</title>
+<script src="/preload.js"></script>
+<style>
+  :root {
+    --c-system: #9aa0a6;
+    --c-user: #a8c7fa;
+    --c-agent: #4c8df6;
+    --c-tool: #f9ab00;
+    --c-custom: #c58af9;
+    --c-sysmsg: #f28b82;
+    --c-ok: #81c995;
+    --c-warn: #f9ab00;
+    --c-danger: #f28b82;
+    --bg: var(--background, #18181b);
+    --fg: var(--foreground, #e3e3e3);
+    --dim: var(--muted-foreground, #9aa0a6);
+    --line: var(--border, rgba(127, 127, 127, .25));
+    --empty: color-mix(in srgb, var(--dim) 28%, transparent);
+    --surface: color-mix(in srgb, var(--fg) 4%, transparent);
+    --surface-2: color-mix(in srgb, var(--fg) 8%, transparent);
+    --accent: var(--primary, #4c8df6);
+    --accent-fg: var(--primary-foreground, #ffffff);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    color: var(--fg);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--dim) 30%, transparent);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--dim) 55%, transparent); }
+
+  main { padding: 10px 14px 18px; }
+  .dim { color: var(--dim); }
+  .num { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
+
+  /* top bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--bg);
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .model {
+    font-size: 12px;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .model-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .live { width: 6px; height: 6px; border-radius: 50%; background: var(--empty); flex: none; }
+  .live.on { background: var(--c-ok); }
+  .top-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+  button {
+    font: inherit;
+    font-size: 12px;
+    color: var(--dim);
+    cursor: pointer;
+    white-space: nowrap;
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 8px;
+    transition: border-color .15s, color .15s, background .15s;
+  }
+  button:hover:not(:disabled) { color: var(--fg); border-color: var(--dim); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.btn-primary {
+    color: var(--accent-fg);
+    background: var(--accent);
+    border-color: var(--accent);
+    font-weight: 500;
+  }
+  button.btn-primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+  }
+  button.btn-danger {
+    color: var(--c-danger);
+    border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
+  }
+
+  /* tabs */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin-top: 8px;
+    background: var(--surface);
+    padding: 3px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+  }
+  .tab {
+    flex: 1;
+    border: none;
+    border-radius: 5px;
+    padding: 4px 6px;
+    font-size: 12px;
+    color: var(--dim);
+    background: transparent;
+  }
+  .tab:hover { color: var(--fg); }
+  .tab.active {
+    color: var(--fg);
+    background: var(--surface-2);
+    font-weight: 600;
+  }
+
+  /* inline confirmation & banner */
+  .confirm-bar {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--c-warn) 45%, transparent);
+    background: color-mix(in srgb, var(--c-warn) 10%, transparent);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .confirm-bar code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+  }
+  .confirm-actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .handoff-banner {
+    margin-top: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .handoff-banner.ok {
+    border-color: color-mix(in srgb, var(--c-ok) 45%, transparent);
+    color: var(--c-ok);
+  }
+  .handoff-banner.err {
+    border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
+    color: var(--c-danger);
+  }
+
+  /* usage summary */
+  .usage { margin: 2px 0 6px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .usage .big { font-size: 24px; font-weight: 600; letter-spacing: -.01em; }
+  .usage .of { color: var(--dim); }
+  .usage .pct { margin-left: auto; font-size: 13px; font-weight: 600; }
+
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .badge {
+    font-size: 11px;
+    color: var(--c-ok);
+    border: 1px solid color-mix(in srgb, var(--c-ok) 40%, transparent);
+    border-radius: 999px;
+    padding: 0 7px;
+    white-space: nowrap;
+  }
+  .badge.warn {
+    color: var(--c-warn);
+    border-color: color-mix(in srgb, var(--c-warn) 45%, transparent);
+    background: color-mix(in srgb, var(--c-warn) 10%, transparent);
+  }
+  .badge.est {
+    color: var(--c-custom);
+    border-color: color-mix(in srgb, var(--c-custom) 45%, transparent);
+  }
+  .badge.info {
+    color: var(--c-user);
+    border-color: color-mix(in srgb, var(--c-user) 45%, transparent);
+  }
+
+  /* handoff watermark card */
+  .watermark-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin-bottom: 12px;
+  }
+  .wm-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+  .wm-title { font-weight: 600; }
+  .wm-rem { font-size: 11.5px; color: var(--dim); text-align: right; }
+  .wm-rem.over { color: var(--c-warn); font-weight: 600; }
+  .bar-track {
+    position: relative;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--empty);
+    overflow: visible;
+    margin: 4px 0 8px;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--c-agent);
+    transition: width .25s ease;
+    max-width: 100%;
+  }
+  .bar-fill.warn { background: var(--c-warn); }
+  .bar-fill.over { background: var(--c-danger); }
+  .bar-marker {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    background: var(--fg);
+    border-radius: 2px;
+    transform: translateX(-1px);
+  }
+  .bar-budget {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 1.5px;
+    background: var(--dim);
+    opacity: .8;
+    transform: translateX(-0.75px);
+  }
+  .wm-meta {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px 10px;
+    font-size: 11.5px;
+    color: var(--dim);
+  }
+  .wm-meta strong { color: var(--fg); font-weight: 500; }
+
+  /* grid: each dot is 1% of the context window */
+  .grid { display: grid; grid-template-columns: repeat(20, 1fr); gap: 4px; max-width: 320px; margin-bottom: 4px; }
+  .dot { aspect-ratio: 1; border-radius: 50%; background: var(--empty); }
+  .legend { font-size: 11px; color: var(--dim); margin-bottom: 4px; }
+
+  /* sections */
+  section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
+  h2 {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--dim);
+    margin: 0 0 6px;
+    display: flex;
+    justify-content: space-between;
+  }
+  h2 .hint { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .note { font-size: 12px; color: var(--dim); margin: -2px 0 8px; }
+  .group + .group { margin-top: 8px; }
+  .row { display: grid; grid-template-columns: 10px 1fr auto 42px; align-items: center; gap: 8px; padding: 2.5px 0; }
+  .row .tok { text-align: right; }
+  .row .p { text-align: right; color: var(--dim); font-size: 12px; }
+  .mark { width: 8px; height: 8px; border-radius: 50%; }
+  .mark.sq { border-radius: 2px; }
+  .mark.free { background: transparent; border: 1.5px solid var(--empty); }
+
+  .files li { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 3px 0; }
+  .files .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .files .dir { display: block; font-size: 11.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .files .tok { color: var(--dim); font-size: 12px; align-self: start; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .ck-main { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+
+  .empty { margin: 44px 8px; text-align: center; color: var(--dim); }
+  footer { margin-top: 16px; font-size: 11px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+  /* forms (Tab 2 & Tab 3) */
+  .field { margin-bottom: 12px; }
+  .field-label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 5px; }
+  .field-hint { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+  select, input[type="number"], input[type="text"], textarea {
+    width: 100%;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--fg);
+    background: var(--input, color-mix(in srgb, var(--fg) 5%, var(--bg)));
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+  select option { background: var(--bg); color: var(--fg); }
+  select:focus, input:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .slider-row input[type="number"] {
+    width: 82px;
+    text-align: right;
+  }
+  .chips { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; }
+  .chip {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--dim);
+  }
+  .chip.active {
+    color: var(--fg);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+
+  .preview-box {
+    padding: 7px 9px;
+    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+
+  .radio-group { display: flex; flex-direction: column; gap: 6px; }
+  .radio-card {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 8px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    cursor: pointer;
+  }
+  .radio-card:hover { border-color: var(--dim); }
+  .radio-card input { margin-top: 2px; accent-color: var(--accent); }
+  .radio-title { font-size: 12.5px; font-weight: 600; display: block; }
+  .radio-desc { font-size: 11.5px; color: var(--dim); display: block; }
+
+  .toggle-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .toggle-row input { margin-top: 2px; accent-color: var(--accent); }
+
+  details.advanced {
+    margin: 12px 0;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 6px 10px;
+  }
+  details.advanced summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--dim);
+    user-select: none;
+  }
+  details.advanced[open] summary { color: var(--fg); margin-bottom: 10px; }
+
+  .code-area {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
+  }
+  .actions-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+  }
+  .status-msg { font-size: 12px; color: var(--dim); }
+  .status-msg.ok { color: var(--c-ok); }
+  .status-msg.err { color: var(--c-danger); }
+
+  .prompt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .prompt-scope-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin-bottom: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .prompt-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .prompt-row select { flex: 1; }
+  .prompt-meta-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  /* chain strip & history explorer */
+  .chain-strip {
+    margin: 0 0 10px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .chain-strip-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11.5px;
+    color: var(--dim);
+    margin-bottom: 5px;
+  }
+  .chain-pills { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .chain-pill {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--dim);
+    background: transparent;
+    cursor: pointer;
+  }
+  .chain-pill.current {
+    color: var(--fg);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    font-weight: 600;
+  }
+  .chain-card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    background: var(--surface);
+  }
+  .chain-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .chain-node {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+  }
+  .chain-node-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .chain-node-meta {
+    font-size: 11px;
+    color: var(--dim);
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .chain-node-actions { display: flex; gap: 4px; }
+  .mini-btn { font-size: 11px; padding: 2px 6px; border-radius: 5px; }
+  .search-row { display: flex; gap: 6px; margin-bottom: 8px; }
+  .search-row input[type="text"] {
+    flex: 1;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--fg);
+    background: var(--input, color-mix(in srgb, var(--fg) 5%, var(--bg)));
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 5px 8px;
+  }
+  .slice-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .match-item {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 6px;
+    background: var(--surface);
+    cursor: pointer;
+    font-size: 11.5px;
+  }
+  .match-item:hover { border-color: var(--accent); }
+  .match-meta { display: flex; justify-content: space-between; gap: 6px; color: var(--dim); margin-bottom: 3px; }
+  .match-excerpt { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .slice-output {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 8px;
+    max-height: 320px;
+    overflow: auto;
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="topbar">
+    <div class="top">
+      <div class="model">
+        <span class="live" id="live-dot" title="等待连接"></span>
+        <span class="model-label" id="model-name">Auto Handoff</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-copy" title="复制 CLI 格式上下文报告" disabled>Copy as text</button>
+        <button id="btn-handoff" class="btn-primary" title="立即发送 /handoff 生成大总结并创建续接对话" disabled>立即交接 (/handoff)</button>
+      </div>
+    </div>
+
+    <div id="handoff-confirm" class="confirm-bar hidden">
+      <span>确认向当前对话发送 <code>/handoff</code>，生成结构化大总结并创建继承标题的新对话？</span>
+      <div class="confirm-actions">
+        <button id="btn-handoff-no">取消</button>
+        <button id="btn-handoff-yes" class="btn-primary">确认发送</button>
+      </div>
+    </div>
+    <div id="handoff-banner" class="handoff-banner hidden"></div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="monitor">上下文监控</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="history">历史链</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="settings">交接设置</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="prompt">总结模板</button>
+    </div>
+  </header>
+
+  <!-- Tab 1: Monitor (updated on 3s poll) -->
+  <div id="tab-monitor" class="tab-panel">
+    <p class="empty">Loading…</p>
+  </div>
+
+  <!-- Tab 2: History Chain & Slicer (never wiped by 3s poll) -->
+  <div id="tab-history" class="tab-panel hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span class="field-label" style="margin:0">持久化交接链 (chains.json)</span>
+      <button type="button" id="btn-refresh-chains" class="mini-btn">刷新记录</button>
+    </div>
+    <div id="chains-list"><p class="dim" style="font-size:12px">正在加载历史链…</p></div>
+
+    <section>
+      <h2>旧对话检索与切片测试 <span class="hint">handoff_search / handoff_slice</span></h2>
+      <div class="field">
+        <label class="field-label" for="hist-target">目标对话 / 检索范围</label>
+        <select id="hist-target"></select>
+      </div>
+      <div class="search-row">
+        <input id="hist-query" type="text" placeholder="输入关键词搜索旧对话 transcript…">
+        <button type="button" id="btn-hist-search" class="btn-primary">检索</button>
+      </div>
+      <div id="hist-search-status" class="status-msg" style="margin-bottom:6px"></div>
+      <div id="hist-matches"></div>
+
+      <div class="slice-grid">
+        <div>
+          <label class="field-label" for="hist-start">起始行</label>
+          <input id="hist-start" type="number" min="1" value="1">
+        </div>
+        <div>
+          <label class="field-label" for="hist-end">结束行</label>
+          <input id="hist-end" type="number" min="1" value="15">
+        </div>
+        <div>
+          <label class="field-label" for="hist-maxchars">字符上限</label>
+          <input id="hist-maxchars" type="number" min="200" max="12000" step="200" value="3000">
+        </div>
+      </div>
+      <div class="actions-bar" style="margin:0 0 8px">
+        <label style="display:flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
+          <input id="hist-include-tools" type="checkbox"> 包含工具调用
+        </label>
+        <button type="button" id="btn-hist-slice">安全切片读取</button>
+        <button type="button" id="btn-hist-next" class="hidden">下一页</button>
+        <span id="hist-slice-status" class="status-msg"></span>
+      </div>
+      <div id="hist-slice-out" class="slice-output hidden"></div>
+    </section>
+  </div>
+
+  <!-- Tab 3: Settings (never wiped by 3s poll) -->
+  <div id="tab-settings" class="tab-panel hidden">
+    <div class="field">
+      <label class="field-label" for="cfg-threshold-mode">触发阈值计算方式</label>
+      <select id="cfg-threshold-mode">
+        <option value="budget_ratio">按请求预算比例 (budget_ratio)</option>
+        <option value="limit_ratio">按窗口上限比例 (limit_ratio)</option>
+        <option value="fixed">固定 Token 上限 (fixed)</option>
+      </select>
+    </div>
+
+    <div class="field" id="cfg-ratio-group">
+      <label class="field-label" for="cfg-ratio-num">触发比例 (20% – 95%)</label>
+      <div class="slider-row">
+        <input id="cfg-ratio-range" type="range" min="20" max="95" step="1" value="75">
+        <input id="cfg-ratio-num" type="number" min="20" max="95" step="1" value="75">
+        <span class="dim">%</span>
+      </div>
+      <div class="chips" id="cfg-ratio-chips">
+        <button type="button" class="chip" data-ratio="65">65%</button>
+        <button type="button" class="chip" data-ratio="75">75% (默认)</button>
+        <button type="button" class="chip" data-ratio="85">85%</button>
+        <button type="button" class="chip" data-ratio="90">90%</button>
+      </div>
+    </div>
+
+    <div class="field hidden" id="cfg-fixed-group">
+      <label class="field-label" for="cfg-fixed-num">固定触发阈值 (50k – 950k tokens)</label>
+      <div class="slider-row">
+        <input id="cfg-fixed-range" type="range" min="50000" max="950000" step="5000" value="200000">
+        <input id="cfg-fixed-num" type="number" min="50000" max="950000" step="1000" value="200000">
+      </div>
+      <div class="field-hint" id="cfg-fixed-hint">≈ 200.0k tokens</div>
+    </div>
+
+    <div class="preview-box" id="settings-preview">当前模型预计触发阈值：加载中…</div>
+
+    <div class="field">
+      <span class="field-label">交接执行模式</span>
+      <div class="radio-group">
+        <label class="radio-card">
+          <input type="radio" name="cfg-mode" value="continue" checked>
+          <span>
+            <span class="radio-title">自动总结并续接新对话 (continue · 默认)</span>
+            <span class="radio-desc">自动生成结构化大总结并创建「原标题 (续N)」新对话继续任务</span>
+          </span>
+        </label>
+        <label class="radio-card">
+          <input type="radio" name="cfg-mode" value="remind_only">
+          <span>
+            <span class="radio-title">仅提示阈值警告 (remind_only)</span>
+            <span class="radio-desc">到达阈值仅提示，不自动建新对话（交由你手动处理）</span>
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="toggle-row">
+        <input type="checkbox" id="cfg-handoff-compacted" checked>
+        <span>检测到原生压缩 (compacted) 时立即触发交接兜底</span>
+      </label>
+    </div>
+
+    <details class="advanced">
+      <summary>高级参数 (Advanced)</summary>
+      <div class="field">
+        <label class="field-label" for="cfg-retrigger">重复触发增量 (retriggerDeltaTokens)</label>
+        <input id="cfg-retrigger" type="number" min="1000" step="1000" value="30000">
+        <div class="field-hint">触发一次后，需至少再增加这么多 tokens 才会再次提醒</div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="cfg-min-threshold">最低阈值下限 (minThresholdTokens)</label>
+        <input id="cfg-min-threshold" type="number" min="10000" step="5000" value="100000">
+      </div>
+      <div class="field">
+        <label class="field-label" for="cfg-fallback">未知预算回退阈值 (fallbackThresholdTokens)</label>
+        <input id="cfg-fallback" type="number" min="10000" step="5000" value="230000">
+      </div>
+      <div class="field" style="margin-bottom:4px">
+        <label class="field-label" for="cfg-overrides">按模型覆写阈值 (modelOverrides JSON)</label>
+        <textarea id="cfg-overrides" class="code-area" rows="4" spellcheck="false" placeholder="{}"></textarea>
+        <div class="field-hint">格式示例：{"claude-sonnet": 180000}</div>
+      </div>
+    </details>
+
+    <div class="actions-bar">
+      <button id="btn-save-config" class="btn-primary">保存设置</button>
+      <span id="cfg-status" class="status-msg"></span>
+    </div>
+  </div>
+
+  <!-- Tab 3: Prompt Editor (never wiped by 3s poll) -->
+  <div id="tab-prompt" class="tab-panel hidden">
+    <div class="prompt-scope-card">
+      <div class="field" style="margin-bottom:0">
+        <div class="prompt-head" style="margin-bottom:4px">
+          <label class="field-label" for="prompt-conv-select" style="margin:0">当前对话链总结模板</label>
+          <span class="badge" id="prompt-conv-scope">加载中…</span>
+        </div>
+        <select id="prompt-conv-select"></select>
+        <div class="field-hint" id="prompt-conv-hint">一旦指定，后续新建的 (续N) 对话默认沿用此模板；切回“跟随全局默认”则跟随全局设置。</div>
+      </div>
+
+      <div class="field" style="margin-bottom:0">
+        <label class="field-label" for="prompt-global-select" style="margin-bottom:4px">全局默认总结模板</label>
+        <select id="prompt-global-select"></select>
+      </div>
+    </div>
+
+    <div class="field" style="margin-bottom:8px">
+      <div class="prompt-head" style="margin-bottom:4px">
+        <label class="field-label" for="prompt-edit-select" style="margin:0">模板库管理与编辑</label>
+        <span class="badge" id="prompt-badge">加载中…</span>
+      </div>
+      <div class="prompt-row">
+        <select id="prompt-edit-select"></select>
+        <button type="button" id="btn-clone-prompt" class="mini-btn" title="基于当前模板创建一份新的自定义副本">+ 复制新建</button>
+        <button type="button" id="btn-delete-prompt" class="mini-btn btn-danger" title="删除当前自定义模板" disabled>删除</button>
+      </div>
+      <div class="field-hint" id="prompt-path-hint"></div>
+    </div>
+
+    <div class="prompt-meta-grid">
+      <div>
+        <label class="field-label" for="prompt-name-input">模板名称</label>
+        <input id="prompt-name-input" type="text" placeholder="例如：论文调研 / 项目重构">
+      </div>
+      <div>
+        <label class="field-label" for="prompt-desc-input">适用场景简介</label>
+        <input id="prompt-desc-input" type="text" placeholder="简述用途（可选）">
+      </div>
+    </div>
+
+    <textarea id="prompt-editor" class="code-area" rows="13" spellcheck="false" placeholder="正在读取总结模板…"></textarea>
+    <div class="actions-bar">
+      <button id="btn-save-prompt" class="btn-primary">保存模板</button>
+      <button id="btn-apply-conv" type="button">设为当前链模板</button>
+      <button id="btn-apply-global" type="button">设为全局默认</button>
+      <button id="btn-reset-prompt" class="btn-danger" type="button">恢复内置默认</button>
+      <span id="prompt-status" class="status-msg"></span>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  const POLL_MS = 3000;
+  const SEGMENT_COLORS = ['var(--c-system)', 'var(--c-user)', 'var(--c-agent)', 'var(--c-tool)', 'var(--c-custom)'];
+  const CONVERSATION = { user: 'var(--c-user)', agent: 'var(--c-agent)', tool: 'var(--c-tool)', system_messages: 'var(--c-sysmsg)' };
+  const SYSTEM = new Set(['system_prompt', 'system_tools', 'system_overhead']);
+  const params = new URLSearchParams(location.search);
+  const conversationId = (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
+  const doFetch = (window.sidecar && window.sidecar.fetch) || fetch;
+
+  let workspace = '';
+  let report = null;
+  let lastJson = '';
+  let activeTab = 'monitor';
+  let loadedConfig = null;
+  let loadedPromptInfo = null;
+  let sendingHandoff = false;
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+
+  function fmtTok(n) {
+    const v = Number(n) || 0;
+    if (v >= 1e6) { const m = v / 1e6; return Number.isInteger(m) ? `${m}M` : `${m.toFixed(1)}M`; }
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+    return String(Math.round(v));
+  }
+
+  async function apiJson(url, options = {}) {
+    const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+    const res = await doFetch(url, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  // --- DOM refs ---
+  const liveDot = document.getElementById('live-dot');
+  const modelNameEl = document.getElementById('model-name');
+  const btnCopy = document.getElementById('btn-copy');
+  const btnHandoff = document.getElementById('btn-handoff');
+  const handoffConfirm = document.getElementById('handoff-confirm');
+  const btnHandoffYes = document.getElementById('btn-handoff-yes');
+  const btnHandoffNo = document.getElementById('btn-handoff-no');
+  const handoffBanner = document.getElementById('handoff-banner');
+
+  const tabMonitor = document.getElementById('tab-monitor');
+  const tabHistory = document.getElementById('tab-history');
+  const tabSettings = document.getElementById('tab-settings');
+  const tabPrompt = document.getElementById('tab-prompt');
+  const tabButtons = Array.from(document.querySelectorAll('.tab[data-tab]'));
+
+  // History chain & slicer refs
+  const btnRefreshChains = document.getElementById('btn-refresh-chains');
+  const chainsListEl = document.getElementById('chains-list');
+  const histTargetEl = document.getElementById('hist-target');
+  const histQueryEl = document.getElementById('hist-query');
+  const btnHistSearch = document.getElementById('btn-hist-search');
+  const histSearchStatus = document.getElementById('hist-search-status');
+  const histMatchesEl = document.getElementById('hist-matches');
+  const histStartEl = document.getElementById('hist-start');
+  const histEndEl = document.getElementById('hist-end');
+  const histMaxCharsEl = document.getElementById('hist-maxchars');
+  const histIncludeToolsEl = document.getElementById('hist-include-tools');
+  const btnHistSlice = document.getElementById('btn-hist-slice');
+  const btnHistNext = document.getElementById('btn-hist-next');
+  const histSliceStatus = document.getElementById('hist-slice-status');
+  const histSliceOutEl = document.getElementById('hist-slice-out');
+  let nextSliceStart = null;
+
+  // Settings form refs
+  const cfgModeSelect = document.getElementById('cfg-threshold-mode');
+  const cfgRatioGroup = document.getElementById('cfg-ratio-group');
+  const cfgRatioRange = document.getElementById('cfg-ratio-range');
+  const cfgRatioNum = document.getElementById('cfg-ratio-num');
+  const cfgRatioChips = Array.from(document.querySelectorAll('#cfg-ratio-chips .chip'));
+  const cfgFixedGroup = document.getElementById('cfg-fixed-group');
+  const cfgFixedRange = document.getElementById('cfg-fixed-range');
+  const cfgFixedNum = document.getElementById('cfg-fixed-num');
+  const cfgFixedHint = document.getElementById('cfg-fixed-hint');
+  const settingsPreview = document.getElementById('settings-preview');
+  const cfgHandoffCompacted = document.getElementById('cfg-handoff-compacted');
+  const cfgRetrigger = document.getElementById('cfg-retrigger');
+  const cfgMinThreshold = document.getElementById('cfg-min-threshold');
+  const cfgFallback = document.getElementById('cfg-fallback');
+  const cfgOverrides = document.getElementById('cfg-overrides');
+  const btnSaveConfig = document.getElementById('btn-save-config');
+  const cfgStatus = document.getElementById('cfg-status');
+
+  // Prompt editor refs
+  const promptConvSelect = document.getElementById('prompt-conv-select');
+  const promptConvScope = document.getElementById('prompt-conv-scope');
+  const promptConvHint = document.getElementById('prompt-conv-hint');
+  const promptGlobalSelect = document.getElementById('prompt-global-select');
+  const promptEditSelect = document.getElementById('prompt-edit-select');
+  const promptBadge = document.getElementById('prompt-badge');
+  const promptPathHint = document.getElementById('prompt-path-hint');
+  const promptNameInput = document.getElementById('prompt-name-input');
+  const promptDescInput = document.getElementById('prompt-desc-input');
+  const promptEditor = document.getElementById('prompt-editor');
+  const btnClonePrompt = document.getElementById('btn-clone-prompt');
+  const btnDeletePrompt = document.getElementById('btn-delete-prompt');
+  const btnSavePrompt = document.getElementById('btn-save-prompt');
+  const btnApplyConv = document.getElementById('btn-apply-conv');
+  const btnApplyGlobal = document.getElementById('btn-apply-global');
+  const btnResetPrompt = document.getElementById('btn-reset-prompt');
+  const promptStatus = document.getElementById('prompt-status');
+  let editingTemplateId = '';
+  let isDraftNewTemplate = false;
+
+  // --- Tabs ---
+  function switchTab(next, preselectId = '') {
+    activeTab = next;
+    tabButtons.forEach((b) => {
+      const on = b.dataset.tab === next;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    tabMonitor.classList.toggle('hidden', next !== 'monitor');
+    tabHistory.classList.toggle('hidden', next !== 'history');
+    tabSettings.classList.toggle('hidden', next !== 'settings');
+    tabPrompt.classList.toggle('hidden', next !== 'prompt');
+    if (next === 'history') {
+      loadChains(preselectId);
+    } else if (next === 'prompt') {
+      loadPrompt();
+    }
+  }
+  tabButtons.forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+  // --- Tab 1: Monitor rendering ---
+  function gridCells(segments, limit, total) {
+    const safeSegs = Array.isArray(segments) && segments.length === 5 ? segments : [0, 0, 0, 0, 0];
+    let counts = safeSegs.map((t) => (!t || !limit ? 0 : Math.max(1, Math.floor(t / limit * total))));
+    const used = counts.reduce((a, b) => a + b, 0);
+    if (used > total) counts = counts.map((c) => Math.floor(c * total / used));
+    return [...counts, total - counts.reduce((a, b) => a + b, 0)];
+  }
+
+  function grid(r) {
+    const counts = gridCells(r.grid_segments, r.limit_tokens, 100);
+    let dots = '';
+    counts.forEach((n, i) => {
+      dots += (i === 5 ? '<span class="dot"></span>' : `<span class="dot" style="background:${SEGMENT_COLORS[i]}"></span>`).repeat(n);
+    });
+    return `<div class="grid" title="每个圆点代表上下文窗口的 1%">${dots}</div><div class="legend">每点 = 1% 窗口容量</div>`;
+  }
+
+  function formatThresholdSource(thInfo, r) {
+    if (!thInfo) return '';
+    const src = String(thInfo.source || '');
+    const ratioVal = thInfo.ratio ?? thInfo.budgetRatio;
+    const ratioPct = ratioVal ? `${Math.round(Number(ratioVal) * 100)}%` : '';
+    const budget = Number(thInfo.budget ?? r.request_budget_tokens ?? 0);
+    const limit = Number(thInfo.limit ?? r.limit_tokens ?? 0);
+    if (src === 'budget_ratio' || src === 'request_budget_tokens') {
+      return `${ratioPct || '比例'} × ${fmtTok(budget)} 预算`;
+    }
+    if (src === 'limit_ratio' || src === 'limit_tokens') {
+      return `${ratioPct || '比例'} × ${fmtTok(limit)} 窗口`;
+    }
+    if (src === 'fixed' || src === 'fixedThresholdTokens') {
+      return '固定 Token 阈值';
+    }
+    if (src === 'modelOverride') {
+      return `模型覆写 (${r.model_id || r.model || 'custom'})`;
+    }
+    if (src === 'env') return '环境变量覆写';
+    if (src === 'fallback') return '回退阈值';
+    return src;
+  }
+
+  function watermark(r) {
+    const thInfo = r.threshold || {};
+    const th = Number(thInfo.threshold) || 0;
+    const used = Number(r.used_tokens) || 0;
+    const limit = Number(r.limit_tokens) || 0;
+    const budget = Number(thInfo.budget ?? r.request_budget_tokens ?? 0);
+    const scale = Math.max(limit, budget, th, used, 1);
+
+    const fillPct = Math.min(100, (used / scale) * 100);
+    const thPct = th > 0 ? Math.min(100, (th / scale) * 100) : 0;
+    const budgetPct = budget > 0 && budget < scale ? (budget / scale) * 100 : 0;
+
+    let fillCls = '';
+    if (th > 0 && used >= th) fillCls = 'over';
+    else if (th > 0 && used >= th * 0.85) fillCls = 'warn';
+
+    let remText = '';
+    let remCls = 'wm-rem num';
+    if (th > 0) {
+      if (used < th) {
+        const pctOfTh = ((used / th) * 100).toFixed(1);
+        remText = `距交接还剩 ${fmtTok(th - used)} (${pctOfTh}%)`;
+      } else {
+        remText = `已达交接阈值 (+${fmtTok(used - th)})`;
+        remCls += ' over';
+      }
+    }
+
+    const srcLabel = formatThresholdSource(thInfo, r);
+    const modeLabel = r.config?.mode === 'remind_only' ? '仅提示' : '自动续接';
+
+    return `
+      <div class="watermark-card">
+        <div class="wm-head">
+          <span class="wm-title">自动交接水位线</span>
+          <span class="${remCls}">${esc(remText)}</span>
+        </div>
+        <div class="bar-track" title="当前已用 ${fmtTok(used)} / 交接阈值 ${fmtTok(th)}">
+          <div class="bar-fill ${fillCls}" style="width:${fillPct.toFixed(2)}%"></div>
+          ${budgetPct > 0 ? `<div class="bar-budget" style="left:${budgetPct.toFixed(2)}%" title="请求预算 ${fmtTok(budget)}"></div>` : ''}
+          ${th > 0 ? `<div class="bar-marker" style="left:${thPct.toFixed(2)}%" title="交接阈值 ${fmtTok(th)}"></div>` : ''}
+        </div>
+        <div class="wm-meta">
+          <span>阈值：<strong class="num">${th ? fmtTok(th) : '—'}</strong>${srcLabel ? ` (${esc(srcLabel)})` : ''}</span>
+          <span>模式：<strong>${esc(modeLabel)}</strong></span>
+          <span>请求预算：<strong class="num">${budget ? fmtTok(budget) : '—'}</strong></span>
+          <span>窗口上限：<strong class="num">${limit ? fmtTok(limit) : '—'}</strong></span>
+        </div>
+      </div>`;
+  }
+
+  function categoryRow(c) {
+    const color = CONVERSATION[c.key] || (SYSTEM.has(c.key) ? 'var(--c-system)' : 'var(--c-custom)');
+    const shape = CONVERSATION[c.key] ? '' : ' sq';
+    return `<div class="row"><span class="mark${shape}" style="background:${color}"></span><span>${esc(c.name)}</span>`
+      + `<span class="tok num">${fmtTok(c.tokens)}</span><span class="p num">${Number(c.pct || 0).toFixed(1)}%</span></div>`;
+  }
+
+  function categories(r) {
+    const list = Array.isArray(r.categories) ? r.categories : [];
+    const conv = list.filter((c) => CONVERSATION[c.key]);
+    const rest = list.filter((c) => !CONVERSATION[c.key]);
+    const limit = r.limit_tokens;
+    const freePct = limit ? (r.free_tokens / limit * 100).toFixed(1) : '0.0';
+    const free = `<div class="row"><span class="mark free"></span><span class="dim">Free space</span>`
+      + `<span class="tok num">${fmtTok(r.free_tokens)}</span><span class="p num">${freePct}%</span></div>`;
+    const note = r.heading === 'Token usage by category' || !r.heading ? '' : `<p class="note">${esc(r.heading)}</p>`;
+    const buffer = r.checkpoint_buffer
+      ? `<p class="note">Checkpoint buffer: ${fmtTok(r.checkpoint_buffer)} tokens (not counted in usage)</p>` : '';
+    return `<section><h2>Token usage</h2>${note}
+      <div class="group">${conv.map(categoryRow).join('')}</div>
+      ${rest.length ? `<div class="group">${rest.map(categoryRow).join('')}</div>` : ''}
+      <div class="group">${free}</div>${buffer}</section>`;
+  }
+
+  function checkpoints(r) {
+    const ck = r.checkpoint_view;
+    if (!ck) return '';
+    const older = ck.historical ? `<div class="dim" style="font-size:12px">${ck.historical} older checkpoint(s) summarized, not in context</div>` : '';
+    return `<section><h2>Checkpoints <span class="hint">${ck.count} · /rewind</span></h2>
+      <div class="ck-main"><span>Checkpoint ${ck.active_number}: ${esc(ck.active_text)}</span><span class="badge">in context</span></div>${older}</section>`;
+  }
+
+  function splitPath(filePath) {
+    const normalized = String(filePath || '').replace(/\\/g, '/');
+    const trimmed = normalized.replace(/\/$/, '');
+    const i = trimmed.lastIndexOf('/');
+    const name = trimmed.slice(i + 1) + (normalized.endsWith('/') ? '/' : '');
+    let dir = i > 0 ? trimmed.slice(0, i) : '';
+    if (conversationId) dir = dir.replace(new RegExp(`^.*/brain/${conversationId}`), 'conversation folder');
+    return { name, dir };
+  }
+
+  function files(title, hint, items) {
+    if (!items || !items.length) return '';
+    const rows = items.map((f) => {
+      const { name, dir } = splitPath(f.path);
+      return `<li title="${esc(f.path)}"><span class="name">${esc(name)}<span class="dir">&#x200E;${esc(dir)}</span></span>`
+        + `<span class="tok num">${f.tokens > 0 ? fmtTok(f.tokens) : ''}</span></li>`;
+    }).join('');
+    return `<section><h2>${title} <span class="hint">${hint}</span></h2><ul class="files">${rows}</ul></section>`;
+  }
+
+  function chainStrip(r) {
+    const c = r.chain;
+    if (!c || !Array.isArray(c.chain) || c.chain.length <= 1) return '';
+    const pills = c.chain.map((n, idx) => {
+      const label = n.title ? esc(n.title) : `#${n.generation ?? idx} ${esc(n.conversationId.slice(0, 8))}`;
+      const cls = n.isCurrent ? 'chain-pill current' : 'chain-pill';
+      return `<button type="button" class="${cls}" data-chain-id="${esc(n.conversationId)}" title="点击到历史链中查看/切片：${esc(n.url)}">${label}</button>`;
+    }).join('<span class="dim">→</span>');
+    return `<div class="chain-strip"><div class="chain-strip-head"><span>迭代交接链 (${c.chainLength} 代)</span><button type="button" class="mini-btn" id="btn-open-history">查看/检索旧对话</button></div><div class="chain-pills">${pills}</div></div>`;
+  }
+
+  function renderMonitor(r) {
+    const limit = r.limit_tokens;
+    liveDot.classList.add('on');
+    liveDot.title = 'Live';
+    modelNameEl.textContent = r.model || 'Unknown Model';
+    btnCopy.disabled = !r.text;
+    btnHandoff.disabled = !conversationId || sendingHandoff;
+
+    const badges = [];
+    if (r.compacted) badges.push('<span class="badge warn" title="检测到原生上下文压缩">Compacted</span>');
+    if (r.estimated) badges.push('<span class="badge est" title="尚未完成本轮响应，Token 为估算值">Estimated</span>');
+    if (r.stateEntry && typeof r.stateEntry.lastTokens === 'number') {
+      badges.push(`<span class="badge info">已触发交接 @ ${fmtTok(r.stateEntry.lastTokens)}</span>`);
+    }
+
+    const updatedLabel = r.updatedAt
+      ? new Date(r.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '';
+
+    tabMonitor.innerHTML = `
+      <div class="usage">
+        <span class="big num">${fmtTok(r.used_tokens)}</span>
+        <span class="of">/ ${limit ? fmtTok(limit) : 'Unknown'} tokens</span>
+        ${limit ? `<span class="pct num">${Number(r.used_pct || 0).toFixed(1)}%</span>` : ''}
+      </div>
+      ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
+      ${watermark(r)}
+      ${chainStrip(r)}
+      ${grid(r)}
+      ${categories(r)}
+      ${checkpoints(r)}
+      ${files('Knowledge files', '/rules', r.knowledge_files)}
+      ${files('Artifact files', '/artifact', r.artifact_files)}
+      ${files('Skill files', '/skill', r.skill_files)}
+      ${files('System files', 'auto-loaded', r.system_files)}
+      <footer><span>Related: /handoff · /artifact · /skill · /rewind</span><span>Updated ${esc(updatedLabel)}</span></footer>`;
+
+    const btnOpenHist = document.getElementById('btn-open-history');
+    if (btnOpenHist) {
+      btnOpenHist.addEventListener('click', () => switchTab('history'));
+    }
+    tabMonitor.querySelectorAll('.chain-pill[data-chain-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        switchTab('history', btn.dataset.chainId || '');
+      });
+    });
+  }
+
+  function showMonitorMessage(text) {
+    report = null;
+    lastJson = '';
+    liveDot.classList.remove('on');
+    liveDot.title = 'Idle';
+    modelNameEl.textContent = 'Auto Handoff';
+    btnCopy.disabled = true;
+    btnHandoff.disabled = true;
+    tabMonitor.innerHTML = `<p class="empty">${esc(text)}</p>`;
+    updateSettingsPreview();
+  }
+
+  // --- Copy & Handoff actions ---
+  btnCopy.addEventListener('click', async () => {
+    if (!report || !report.text) return;
+    try {
+      await navigator.clipboard.writeText(report.text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = report.text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    btnCopy.textContent = 'Copied';
+    setTimeout(() => { btnCopy.textContent = 'Copy as text'; }, 1500);
+  });
+
+  function setHandoffBanner(type, text) {
+    if (!text) {
+      handoffBanner.className = 'handoff-banner hidden';
+      handoffBanner.textContent = '';
+      return;
+    }
+    handoffBanner.className = `handoff-banner ${type}`;
+    handoffBanner.textContent = text;
+  }
+
+  btnHandoff.addEventListener('click', () => {
+    if (!conversationId || sendingHandoff) return;
+    setHandoffBanner('', '');
+    handoffConfirm.classList.toggle('hidden');
+  });
+
+  btnHandoffNo.addEventListener('click', () => {
+    handoffConfirm.classList.add('hidden');
+  });
+
+  btnHandoffYes.addEventListener('click', async () => {
+    if (!conversationId || sendingHandoff) return;
+    if (!window.sidecar || !window.sidecar.agent || typeof window.sidecar.agent.sendMessage !== 'function') {
+      handoffConfirm.classList.add('hidden');
+      setHandoffBanner('err', '当前预览环境无 Sidecar Agent 通道，请在 Antigravity 侧边栏中使用。');
+      return;
+    }
+    sendingHandoff = true;
+    btnHandoff.disabled = true;
+    btnHandoffYes.disabled = true;
+    btnHandoffYes.textContent = '发送中…';
+    try {
+      await window.sidecar.agent.sendMessage('/handoff', conversationId);
+      handoffConfirm.classList.add('hidden');
+      setHandoffBanner('ok', '已发送 /handoff 指令，Agent 将生成大总结并创建续接新对话。');
+      setTimeout(() => setHandoffBanner('', ''), 6000);
+    } catch (err) {
+      handoffConfirm.classList.add('hidden');
+      setHandoffBanner('err', `发送失败：${err.message || err}`);
+    } finally {
+      sendingHandoff = false;
+      btnHandoffYes.disabled = false;
+      btnHandoffYes.textContent = '确认发送';
+      btnHandoff.disabled = !conversationId || !report;
+    }
+  });
+
+  // --- Tab 2: Settings logic (isolated from background poll) ---
+  function clampInt(val, min, max, fallback) {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function syncModeVisibility() {
+    const mode = cfgModeSelect.value;
+    const isFixed = mode === 'fixed';
+    cfgRatioGroup.classList.toggle('hidden', isFixed);
+    cfgFixedGroup.classList.toggle('hidden', !isFixed);
+    updateSettingsPreview();
+  }
+
+  function setRatioPct(pct) {
+    const clamped = clampInt(pct, 20, 95, 75);
+    cfgRatioRange.value = String(clamped);
+    cfgRatioNum.value = String(clamped);
+    cfgRatioChips.forEach((c) => c.classList.toggle('active', Number(c.dataset.ratio) === clamped));
+    updateSettingsPreview();
+  }
+
+  function setFixedTokens(val) {
+    const clamped = clampInt(val, 50000, 950000, 200000);
+    cfgFixedRange.value = String(clamped);
+    cfgFixedNum.value = String(clamped);
+    cfgFixedHint.textContent = `≈ ${fmtTok(clamped)} tokens`;
+    updateSettingsPreview();
+  }
+
+  function matchOverridePreview(r, overrides) {
+    if (!r || !overrides || typeof overrides !== 'object') return null;
+    const targets = [r.model_id, r.model].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
+    if (!targets.length) return null;
+    const entries = Object.entries(overrides).filter(([k, v]) => String(k).trim() && Number(v) > 0);
+    for (const [k, v] of entries) {
+      if (targets.includes(k.trim().toLowerCase())) return Number(v);
+    }
+    for (const [k, v] of entries) {
+      if (targets.some((t) => t.includes(k.trim().toLowerCase()))) return Number(v);
+    }
+    return null;
+  }
+
+  function updateSettingsPreview() {
+    const mode = cfgModeSelect.value;
+    const ratio = clampInt(cfgRatioNum.value, 20, 95, 75) / 100;
+    const fixed = clampInt(cfgFixedNum.value, 50000, 950000, 200000);
+    const minTh = Math.max(10000, Number(cfgMinThreshold.value) || 80000);
+    const fallbackTh = Math.max(10000, Number(cfgFallback.value) || 200000);
+
+    let overrides = {};
+    try {
+      const parsed = JSON.parse(cfgOverrides.value || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) overrides = parsed;
+    } catch { /* ignore invalid JSON while typing */ }
+
+    if (!report) {
+      const previewVal = mode === 'fixed' ? fixed : fallbackTh;
+      settingsPreview.innerHTML = `未打开活跃对话 · 回退触发阈值：<strong class="num">${fmtTok(previewVal)} tokens</strong>`;
+      return;
+    }
+
+    const overrideHit = matchOverridePreview(report, overrides);
+    if (overrideHit !== null) {
+      settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) 命中模型覆写：<strong class="num">${fmtTok(overrideHit)} tokens</strong>`;
+      return;
+    }
+
+    const budget = Number(report.request_budget_tokens) || 0;
+    const limit = Number(report.limit_tokens) || 0;
+    let est = fallbackTh;
+    let basis = '回退阈值';
+
+    if (mode === 'fixed') {
+      est = fixed;
+      basis = '固定阈值';
+    } else if (mode === 'limit_ratio') {
+      if (limit > 0) {
+        est = Math.floor(limit * ratio);
+        if (limit > minTh) est = Math.max(est, minTh);
+        basis = `${Math.round(ratio * 100)}% × ${fmtTok(limit)} 窗口上限`;
+      }
+    } else {
+      if (budget > 0) {
+        est = Math.floor(budget * ratio);
+        if (budget > minTh) est = Math.max(est, minTh);
+        basis = `${Math.round(ratio * 100)}% × ${fmtTok(budget)} 请求预算`;
+      } else if (limit > 0) {
+        est = Math.min(Math.floor(limit * ratio), fallbackTh);
+        basis = `${Math.round(ratio * 100)}% × ${fmtTok(limit)} 窗口 (无预算回退)`;
+      }
+    }
+
+    settingsPreview.innerHTML = `当前模型 (${esc(report.model)}) 预计触发：<strong class="num">${fmtTok(est)} tokens</strong> <span class="dim">(${esc(basis)})</span>`;
+  }
+
+  function applyConfigToForm(cfg) {
+    loadedConfig = cfg;
+    const tMode = ['budget_ratio', 'limit_ratio', 'fixed'].includes(cfg.thresholdMode)
+      ? cfg.thresholdMode
+      : 'budget_ratio';
+    cfgModeSelect.value = tMode;
+    setRatioPct((Number(cfg.budgetRatio) || 0.75) * 100);
+    setFixedTokens(Number(cfg.fixedThresholdTokens) || 200000);
+
+    const hMode = cfg.mode === 'remind_only' ? 'remind_only' : 'continue';
+    const radio = document.querySelector(`input[name="cfg-mode"][value="${hMode}"]`);
+    if (radio) radio.checked = true;
+
+    cfgHandoffCompacted.checked = cfg.handoffOnCompacted !== false;
+    cfgRetrigger.value = String(Number(cfg.retriggerDeltaTokens) || 30000);
+    cfgMinThreshold.value = String(Number(cfg.minThresholdTokens) || 80000);
+    cfgFallback.value = String(Number(cfg.fallbackThresholdTokens) || 200000);
+    cfgOverrides.value = JSON.stringify(cfg.modelOverrides || {}, null, 2);
+    syncModeVisibility();
+  }
+
+  function setStatus(el, type, text) {
+    el.className = `status-msg${type ? ` ${type}` : ''}`;
+    el.textContent = text;
+  }
+
+  cfgModeSelect.addEventListener('change', syncModeVisibility);
+  cfgRatioRange.addEventListener('input', () => setRatioPct(cfgRatioRange.value));
+  cfgRatioNum.addEventListener('input', () => {
+    const n = Number(cfgRatioNum.value);
+    if (n >= 20 && n <= 95) setRatioPct(n);
+    else updateSettingsPreview();
+  });
+  cfgRatioNum.addEventListener('change', () => setRatioPct(cfgRatioNum.value));
+  cfgRatioChips.forEach((c) => c.addEventListener('click', () => setRatioPct(c.dataset.ratio)));
+
+  cfgFixedRange.addEventListener('input', () => setFixedTokens(cfgFixedRange.value));
+  cfgFixedNum.addEventListener('input', () => {
+    const n = Number(cfgFixedNum.value);
+    if (n >= 50000 && n <= 950000) setFixedTokens(n);
+    else updateSettingsPreview();
+  });
+  cfgFixedNum.addEventListener('change', () => setFixedTokens(cfgFixedNum.value));
+  [cfgMinThreshold, cfgFallback, cfgOverrides].forEach((el) => el.addEventListener('input', updateSettingsPreview));
+
+  async function loadConfig() {
+    try {
+      const cfg = await apiJson('/api/config');
+      applyConfigToForm(cfg);
+    } catch (err) {
+      setStatus(cfgStatus, 'err', `读取配置失败：${err.message}`);
+    }
+  }
+
+  btnSaveConfig.addEventListener('click', async () => {
+    let overrides;
+    try {
+      overrides = JSON.parse(cfgOverrides.value.trim() || '{}');
+      if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
+        throw new Error('modelOverrides 必须是 JSON 对象');
+      }
+    } catch (err) {
+      setStatus(cfgStatus, 'err', `JSON 格式错误：${err.message}`);
+      return;
+    }
+
+    const modeRadio = document.querySelector('input[name="cfg-mode"]:checked');
+    const payload = {
+      mode: modeRadio ? modeRadio.value : 'continue',
+      thresholdMode: cfgModeSelect.value,
+      budgetRatio: clampInt(cfgRatioNum.value, 20, 95, 75) / 100,
+      fixedThresholdTokens: clampInt(cfgFixedNum.value, 50000, 950000, 200000),
+      handoffOnCompacted: Boolean(cfgHandoffCompacted.checked),
+      retriggerDeltaTokens: Math.max(1000, Math.round(Number(cfgRetrigger.value) || 30000)),
+      minThresholdTokens: Math.max(10000, Math.round(Number(cfgMinThreshold.value) || 80000)),
+      fallbackThresholdTokens: Math.max(10000, Math.round(Number(cfgFallback.value) || 200000)),
+      modelOverrides: overrides,
+    };
+
+    btnSaveConfig.disabled = true;
+    setStatus(cfgStatus, '', '保存中…');
+    try {
+      const updated = await apiJson('/api/config', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      applyConfigToForm(updated);
+      setStatus(cfgStatus, 'ok', '设置已保存 ✓');
+      lastJson = '';
+      refresh(true);
+      setTimeout(() => { if (cfgStatus.textContent === '设置已保存 ✓') setStatus(cfgStatus, '', ''); }, 2500);
+    } catch (err) {
+      setStatus(cfgStatus, 'err', `保存失败：${err.message}`);
+    } finally {
+      btnSaveConfig.disabled = false;
+    }
+  });
+
+  // --- Tab 3: Prompt editor logic (isolated from background poll) ---
+  function buildTemplateOptionGroups(templates) {
+    const builtins = (templates || []).filter((t) => t.builtin);
+    const customs = (templates || []).filter((t) => !t.builtin);
+    let html = '';
+    if (builtins.length) {
+      html += `<optgroup label="内置预设">${builtins.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</optgroup>`;
+    }
+    if (customs.length) {
+      html += `<optgroup label="我的自定义模板">${customs.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</optgroup>`;
+    }
+    return html;
+  }
+
+  function renderPromptEditorSelection(tpl) {
+    if (!tpl) return;
+    isDraftNewTemplate = false;
+    editingTemplateId = tpl.id;
+    const isBuiltin = Boolean(tpl.builtin);
+    promptBadge.textContent = isBuiltin ? '内置预设（可另存为副本）' : '自定义模板（持久化保存）';
+    promptBadge.className = isBuiltin ? 'badge' : 'badge info';
+    promptBadge.title = tpl.path || '';
+    promptPathHint.textContent = tpl.path
+      ? `${isBuiltin ? '只读预设' : '用户模板'} · ${tpl.path.split(/[/\\]/).slice(-2).join('/')}`
+      : '';
+    promptNameInput.value = tpl.name || '';
+    promptDescInput.value = tpl.description || '';
+    promptNameInput.readOnly = isBuiltin;
+    promptDescInput.readOnly = isBuiltin;
+    promptEditor.value = tpl.content || '';
+    btnSavePrompt.textContent = isBuiltin ? '另存为自定义模板' : '保存模板修改';
+    btnDeletePrompt.disabled = isBuiltin;
+    btnApplyConv.disabled = !conversationId;
+  }
+
+  function applyPromptInfo(info, keepEditorSelection = false) {
+    loadedPromptInfo = info;
+    const templates = Array.isArray(info?.templates) ? info.templates : [];
+    const groupsHtml = buildTemplateOptionGroups(templates);
+
+    const globalId = info?.globalTemplateId || 'default';
+    const globalTpl = templates.find((t) => t.id === globalId) || templates[0];
+    promptGlobalSelect.innerHTML = groupsHtml;
+    if (globalTpl) promptGlobalSelect.value = globalTpl.id;
+
+    const convBoundId = info?.conversationTemplateId || '';
+    const globalName = globalTpl ? globalTpl.name : '通用全能版（默认）';
+    promptConvSelect.innerHTML = `<option value="">跟随全局默认（${esc(globalName)}）</option>${groupsHtml}`;
+    promptConvSelect.disabled = !conversationId;
+    if (conversationId && convBoundId) {
+      promptConvSelect.value = convBoundId;
+    } else {
+      promptConvSelect.value = '';
+    }
+
+    const scope = info?.scope || 'default';
+    if (!conversationId) {
+      promptConvScope.textContent = '未打开对话';
+      promptConvScope.className = 'badge';
+      promptConvHint.textContent = '打开一个对话后，可单独为其指定或锁定继承某套总结模板。';
+    } else if (scope === 'conversation') {
+      promptConvScope.textContent = '本对话已指定';
+      promptConvScope.className = 'badge info';
+      promptConvHint.textContent = '后续由此对话自动/手动创建的 (续N) 对话将默认沿用此模板。';
+    } else if (scope === 'chain') {
+      promptConvScope.textContent = '继承自父/根对话';
+      promptConvScope.className = 'badge info';
+      promptConvHint.textContent = `当前继承自上一代对话 (${String(info?.inheritedFrom || '').slice(0, 8)}…) 的模板设置。`;
+    } else {
+      promptConvScope.textContent = '沿用全局默认';
+      promptConvScope.className = 'badge';
+      promptConvHint.textContent = '当前未单独锁定模板，将跟随下方“全局默认总结模板”。';
+    }
+
+    promptEditSelect.innerHTML = groupsHtml;
+    let targetEditId = keepEditorSelection && editingTemplateId ? editingTemplateId : info?.id;
+    let selected = templates.find((t) => t.id === targetEditId) || templates.find((t) => t.id === info?.id) || templates[0];
+    if (selected) {
+      promptEditSelect.value = selected.id;
+      renderPromptEditorSelection(selected);
+    }
+    btnResetPrompt.disabled = globalId === 'default' && !convBoundId;
+  }
+
+  async function loadPrompt(keepEditorSelection = false) {
+    try {
+      const qs = new URLSearchParams(conversationId ? { conversationId } : {});
+      const info = await apiJson(`/api/prompt${qs.toString() ? `?${qs}` : ''}`);
+      applyPromptInfo(info, keepEditorSelection);
+    } catch (err) {
+      setStatus(promptStatus, 'err', `读取模板失败：${err.message}`);
+    }
+  }
+
+  promptEditSelect.addEventListener('change', () => {
+    const templates = loadedPromptInfo?.templates || [];
+    const found = templates.find((t) => t.id === promptEditSelect.value);
+    if (found) renderPromptEditorSelection(found);
+  });
+
+  btnClonePrompt.addEventListener('click', () => {
+    const baseName = promptNameInput.value.trim() || '自定义模板';
+    isDraftNewTemplate = true;
+    editingTemplateId = '';
+    promptBadge.textContent = '新建自定义模板（未保存）';
+    promptBadge.className = 'badge warn';
+    promptPathHint.textContent = '将保存至 ~/.gemini/auto-handoff/prompts/';
+    promptNameInput.readOnly = false;
+    promptDescInput.readOnly = false;
+    promptNameInput.value = baseName.endsWith('副本') ? baseName : `${baseName} (副本)`;
+    promptDescInput.value = promptDescInput.value.trim() || '用户自定义场景模板';
+    btnSavePrompt.textContent = '保存为新自定义模板';
+    btnDeletePrompt.disabled = true;
+    promptNameInput.focus();
+  });
+
+  async function selectTemplateScope(scope, templateId, okText) {
+    setStatus(promptStatus, '', '切换中…');
+    try {
+      const updated = await apiJson('/api/prompt/select', {
+        method: 'POST',
+        body: JSON.stringify({ scope, templateId, conversationId }),
+      });
+      applyPromptInfo(updated, true);
+      setStatus(promptStatus, 'ok', okText);
+      setTimeout(() => { if (promptStatus.textContent === okText) setStatus(promptStatus, '', ''); }, 2200);
+    } catch (err) {
+      setStatus(promptStatus, 'err', `切换失败：${err.message}`);
+    }
+  }
+
+  promptConvSelect.addEventListener('change', () => {
+    const val = promptConvSelect.value;
+    const msg = val ? '已绑定当前对话链模板 ✓' : '已切回跟随全局默认 ✓';
+    selectTemplateScope('conversation', val, msg);
+  });
+
+  promptGlobalSelect.addEventListener('change', () => {
+    selectTemplateScope('global', promptGlobalSelect.value, '已更新全局默认模板 ✓');
+  });
+
+  async function saveEditorTemplate({ setAsGlobal = false, setForConversation = false } = {}) {
+    const content = promptEditor.value;
+    if (!content.trim()) {
+      setStatus(promptStatus, 'err', '模板内容不能为空');
+      return;
+    }
+    const templates = loadedPromptInfo?.templates || [];
+    const currentTpl = templates.find((t) => t.id === editingTemplateId);
+    const isCreatingCopy = isDraftNewTemplate || !currentTpl || currentTpl.builtin;
+
+    let name = promptNameInput.value.trim();
+    if (isCreatingCopy && (!name || (currentTpl && currentTpl.builtin && name === currentTpl.name))) {
+      name = `${currentTpl?.name || '自定义模板'} (自定义)`;
+    }
+
+    btnSavePrompt.disabled = true;
+    setStatus(promptStatus, '', '保存中…');
+    try {
+      const updated = await apiJson('/api/prompt', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: isCreatingCopy ? '' : currentTpl.id,
+          name,
+          description: promptDescInput.value.trim(),
+          content,
+          setAsGlobal,
+          conversationId,
+          setForConversation,
+        }),
+      });
+      editingTemplateId = updated.savedId || updated.id;
+      applyPromptInfo(updated, true);
+      setStatus(promptStatus, 'ok', '模板已保存 ✓');
+      setTimeout(() => { if (promptStatus.textContent === '模板已保存 ✓') setStatus(promptStatus, '', ''); }, 2500);
+    } catch (err) {
+      setStatus(promptStatus, 'err', `保存失败：${err.message}`);
+    } finally {
+      btnSavePrompt.disabled = false;
+    }
+  }
+
+  btnSavePrompt.addEventListener('click', () => saveEditorTemplate());
+
+  btnApplyConv.addEventListener('click', async () => {
+    if (!conversationId) return;
+    const templates = loadedPromptInfo?.templates || [];
+    const currentTpl = templates.find((t) => t.id === editingTemplateId);
+    if (isDraftNewTemplate || (currentTpl && !currentTpl.builtin && promptEditor.value !== currentTpl.content)) {
+      await saveEditorTemplate({ setForConversation: true });
+    } else if (editingTemplateId) {
+      await selectTemplateScope('conversation', editingTemplateId, '已设为当前对话链模板 ✓');
+    }
+  });
+
+  btnApplyGlobal.addEventListener('click', async () => {
+    const templates = loadedPromptInfo?.templates || [];
+    const currentTpl = templates.find((t) => t.id === editingTemplateId);
+    if (isDraftNewTemplate || (currentTpl && !currentTpl.builtin && promptEditor.value !== currentTpl.content)) {
+      await saveEditorTemplate({ setAsGlobal: true });
+    } else if (editingTemplateId) {
+      await selectTemplateScope('global', editingTemplateId, '已设为全局默认模板 ✓');
+    }
+  });
+
+  btnDeletePrompt.addEventListener('click', async () => {
+    if (!editingTemplateId) return;
+    btnDeletePrompt.disabled = true;
+    setStatus(promptStatus, '', '删除中…');
+    try {
+      const updated = await apiJson('/api/prompt/delete', {
+        method: 'POST',
+        body: JSON.stringify({ id: editingTemplateId, conversationId }),
+      });
+      editingTemplateId = updated.id;
+      applyPromptInfo(updated, false);
+      setStatus(promptStatus, 'ok', '已删除自定义模板 ✓');
+      setTimeout(() => { if (promptStatus.textContent === '已删除自定义模板 ✓') setStatus(promptStatus, '', ''); }, 2200);
+    } catch (err) {
+      setStatus(promptStatus, 'err', `删除失败：${err.message}`);
+      btnDeletePrompt.disabled = false;
+    }
+  });
+
+  btnResetPrompt.addEventListener('click', async () => {
+    btnResetPrompt.disabled = true;
+    setStatus(promptStatus, '', '恢复中…');
+    try {
+      if (conversationId && loadedPromptInfo?.conversationTemplateId) {
+        await apiJson('/api/prompt/select', {
+          method: 'POST',
+          body: JSON.stringify({ scope: 'conversation', templateId: '', conversationId }),
+        });
+      }
+      const updated = await apiJson('/api/prompt/select', {
+        method: 'POST',
+        body: JSON.stringify({ scope: 'global', templateId: 'default', conversationId }),
+      });
+      editingTemplateId = 'default';
+      applyPromptInfo(updated, true);
+      setStatus(promptStatus, 'ok', '已切回内置默认模板 ✓');
+      setTimeout(() => { if (promptStatus.textContent === '已切回内置默认模板 ✓') setStatus(promptStatus, '', ''); }, 2500);
+    } catch (err) {
+      setStatus(promptStatus, 'err', `恢复失败：${err.message}`);
+      btnResetPrompt.disabled = false;
+    }
+  });
+
+  // --- Tab 2: History Chain & Slicer ---
+  async function copyPlainText(text, btn, resetText) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (btn) {
+      btn.textContent = '已复制';
+      setTimeout(() => { btn.textContent = resetText; }, 1400);
+    }
+  }
+
+  function populateTargetSelect(data) {
+    const prevVal = histTargetEl.value;
+    const opts = [];
+    if (conversationId) {
+      opts.push({ value: `chain:${conversationId}`, label: '当前整条交接链（跨代搜索）' });
+      opts.push({ value: conversationId, label: `当前对话 (${conversationId.slice(0, 8)}…)` });
+    }
+    opts.push({ value: 'all', label: '全部已持久化历史链（跨任务搜索）' });
+
+    const seenIds = new Set(conversationId ? [conversationId] : []);
+    const addNode = (n) => {
+      if (!n || !n.conversationId || seenIds.has(n.conversationId)) return;
+      seenIds.add(n.conversationId);
+      const tag = n.title || `#${n.generation ?? n.index ?? 0}`;
+      opts.push({ value: n.conversationId, label: `${tag} (${n.conversationId.slice(0, 8)}…)` });
+    };
+    if (data?.currentChain?.chain) data.currentChain.chain.forEach(addNode);
+    if (data?.allChains?.chains) data.allChains.chains.forEach((c) => c.nodes.forEach(addNode));
+
+    histTargetEl.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    if (prevVal && histTargetEl.querySelector(`option[value="${prevVal}"]`)) {
+      histTargetEl.value = prevVal;
+    }
+  }
+
+  function renderChainNodes(nodes) {
+    return nodes.map((n) => {
+      const title = n.title || `第 ${n.generation ?? n.index ?? 0} 代会话`;
+      const curTag = n.isCurrent ? '<span class="badge">当前</span>' : '';
+      const trTag = n.transcriptExists ? '<span class="badge info">有日志</span>' : '<span class="badge warn">无日志</span>';
+      const timeStr = n.handoffAt || n.createdAt
+        ? new Date(n.handoffAt || n.createdAt).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+        : '';
+      return `
+        <div class="chain-node">
+          <div class="chain-node-top">
+            <span><strong>#${n.generation ?? n.index ?? 0}</strong> ${esc(title)} ${curTag} ${trTag}</span>
+            <div class="chain-node-actions">
+              <button type="button" class="mini-btn" data-copy-link="[${esc(title)}](${esc(n.url)})">复制链接</button>
+              <button type="button" class="mini-btn" data-pick-conv="${esc(n.conversationId)}">切片</button>
+            </div>
+          </div>
+          <div class="chain-node-meta">
+            <span class="num">${esc(n.conversationId.slice(0, 13))}…</span>
+            ${n.model ? `<span>${esc(n.model)}</span>` : ''}
+            ${timeStr ? `<span>${esc(timeStr)}</span>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  async function loadChains(preselectId = '') {
+    try {
+      const qs = new URLSearchParams({ conversationId });
+      const data = await apiJson(`/api/chains?${qs}`);
+      populateTargetSelect(data);
+      if (preselectId && histTargetEl.querySelector(`option[value="${preselectId}"]`)) {
+        histTargetEl.value = preselectId;
+      }
+
+      const blocks = [];
+      if (data.currentChain && data.currentChain.chainLength > 0) {
+        blocks.push(`
+          <div class="chain-card">
+            <div class="chain-card-head">
+              <span>当前对话谱系 (${data.currentChain.chainLength} 代)</span>
+            </div>
+            ${renderChainNodes(data.currentChain.chain)}
+          </div>`);
+      }
+
+      const otherChains = (data.allChains?.chains || []).filter(
+        (c) => !data.currentChain || c.rootId !== data.currentChain.rootId
+      );
+      if (otherChains.length > 0) {
+        otherChains.forEach((c) => {
+          blocks.push(`
+            <div class="chain-card">
+              <div class="chain-card-head">
+                <span>${esc(c.rootTitle)}</span>
+                <span class="dim">${c.length} 代</span>
+              </div>
+              ${renderChainNodes(c.nodes)}
+            </div>`);
+        });
+      }
+
+      if (!blocks.length) {
+        chainsListEl.innerHTML = '<p class="dim" style="font-size:12px">尚无持久化的交接链记录。完成一次 /handoff 或自动交接后将自动入库。</p>';
+      } else {
+        chainsListEl.innerHTML = blocks.join('');
+      }
+
+      chainsListEl.querySelectorAll('[data-copy-link]').forEach((b) => {
+        b.addEventListener('click', () => copyPlainText(b.dataset.copyLink, b, '复制链接'));
+      });
+      chainsListEl.querySelectorAll('[data-pick-conv]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const cid = b.dataset.pickConv;
+          if (histTargetEl.querySelector(`option[value="${cid}"]`)) {
+            histTargetEl.value = cid;
+          }
+          histStartEl.value = '1';
+          histEndEl.value = '12';
+          runSlice(cid);
+        });
+      });
+    } catch (err) {
+      chainsListEl.innerHTML = `<p class="status-msg err">读取历史链失败：${esc(err.message)}</p>`;
+    }
+  }
+
+  async function runHistorySearch() {
+    const query = histQueryEl.value.trim();
+    if (!query) {
+      setStatus(histSearchStatus, 'err', '请输入搜索关键词');
+      return;
+    }
+    const target = histTargetEl.value;
+    let scope = 'single';
+    let convId = target;
+    if (target === 'all') {
+      scope = 'all';
+      convId = '';
+    } else if (target.startsWith('chain:')) {
+      scope = 'chain';
+      convId = target.slice(6);
+    }
+
+    setStatus(histSearchStatus, '', '检索中…');
+    histMatchesEl.innerHTML = '';
+    try {
+      const qs = new URLSearchParams({ conversationId: convId, query, scope });
+      const res = await apiJson(`/api/history/search?${qs}`);
+      const matches = res.matches || [];
+      if (!matches.length) {
+        setStatus(histSearchStatus, '', '未找到匹配记录');
+        return;
+      }
+      setStatus(histSearchStatus, 'ok', `命中 ${matches.length} 条（点击某条可直接切片）`);
+      histMatchesEl.innerHTML = matches.map((m) => `
+        <div class="match-item" data-m-conv="${esc(m.conversationId || convId)}" data-m-line="${esc(m.line)}">
+          <div class="match-meta">
+            <span>${m.title ? `${esc(m.title)} · ` : ''}L${esc(m.line)} · ${esc(m.type)}</span>
+            <span>${esc((m.conversationId || convId).slice(0, 8))}</span>
+          </div>
+          <div class="match-excerpt">${esc(m.excerpt)}</div>
+        </div>`).join('');
+      histMatchesEl.querySelectorAll('.match-item').forEach((el) => {
+        el.addEventListener('click', () => {
+          const cid = el.dataset.mConv;
+          const lineNum = Math.max(1, Number(el.dataset.mLine) || 1);
+          if (histTargetEl.querySelector(`option[value="${cid}"]`)) histTargetEl.value = cid;
+          histStartEl.value = String(Math.max(1, lineNum - 2));
+          histEndEl.value = String(lineNum + 4);
+          runSlice(cid);
+        });
+      });
+    } catch (err) {
+      setStatus(histSearchStatus, 'err', `检索失败：${err.message}`);
+    }
+  }
+
+  async function runSlice(explicitConvId = '') {
+    let target = explicitConvId || histTargetEl.value;
+    if (target === 'all') {
+      setStatus(histSliceStatus, 'err', '请先在下拉框选择具体某一代对话再切片');
+      return;
+    }
+    if (target.startsWith('chain:')) target = target.slice(6);
+    if (!target) {
+      setStatus(histSliceStatus, 'err', '缺少目标对话 ID');
+      return;
+    }
+
+    setStatus(histSliceStatus, '', '切片读取中…');
+    try {
+      const qs = new URLSearchParams({
+        conversationId: target,
+        startLine: histStartEl.value || '1',
+        endLine: histEndEl.value || '',
+        maxChars: histMaxCharsEl.value || '3000',
+        includeTools: histIncludeToolsEl.checked ? '1' : '0',
+      });
+      const res = await apiJson(`/api/history/slice?${qs}`);
+      if (!res.exists) {
+        setStatus(histSliceStatus, 'err', '该对话尚无 transcript.jsonl');
+        histSliceOutEl.classList.add('hidden');
+        btnHistNext.classList.add('hidden');
+        return;
+      }
+      nextSliceStart = res.hasMore && res.nextStartLine ? res.nextStartLine : null;
+      btnHistNext.classList.toggle('hidden', !nextSliceStart);
+      setStatus(
+        histSliceStatus,
+        'ok',
+        `已返回 ${res.charCount} 字符（跳过工具行 ${res.skippedToolLines}${res.hasMore ? '，还有更多' : ''}）`
+      );
+      histSliceOutEl.textContent = res.text || '（该行范围无匹配内容，可勾选“包含工具调用”后重试）';
+      histSliceOutEl.classList.remove('hidden');
+    } catch (err) {
+      setStatus(histSliceStatus, 'err', `切片失败：${err.message}`);
+    }
+  }
+
+  btnRefreshChains.addEventListener('click', loadChains);
+  btnHistSearch.addEventListener('click', runHistorySearch);
+  histQueryEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') runHistorySearch(); });
+  btnHistSlice.addEventListener('click', () => runSlice());
+  btnHistNext.addEventListener('click', () => {
+    if (!nextSliceStart) return;
+    const span = Math.max(5, (Number(histEndEl.value) || 15) - (Number(histStartEl.value) || 1));
+    histStartEl.value = String(nextSliceStart);
+    histEndEl.value = String(nextSliceStart + span);
+    runSlice();
+  });
+
+  // --- Polling (updates Tab 1 only, never touches Tab 2 / Tab 3 / Tab 4 inputs) ---
+  async function refresh(force = false) {
+    if (!force && document.hidden) return;
+    try {
+      const qs = new URLSearchParams({ conversationId, workspace });
+      const res = await doFetch(`/api/report?${qs}`);
+      const data = await res.json();
+      if (data.error === 'no-conversation') return showMonitorMessage('打开一个对话即可查看上下文水位与自动交接状态。');
+      if (data.error === 'no-database') return showMonitorMessage('当前对话尚无保存的上下文数据，请先发送一条消息。');
+      if (data.error) return showMonitorMessage(`读取对话失败：${data.message || data.error}`);
+
+      const json = JSON.stringify(data);
+      if (!force && json === lastJson) return;
+      lastJson = json;
+      report = data;
+      renderMonitor(data);
+      updateSettingsPreview();
+    } catch {
+      liveDot.classList.remove('on');
+      liveDot.title = '连接中断';
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh();
+  });
+
+  async function start() {
+    if (window.sidecar && window.sidecar.getWorkspaceUris) {
+      const uris = await window.sidecar.getWorkspaceUris();
+      workspace = uris[0] || '';
+      window.sidecar.onWorkspaceChange((next) => {
+        if ((next[0] || '') !== workspace) {
+          workspace = next[0] || '';
+          lastJson = '';
+          refresh(true);
+        }
+      });
+    }
+    loadConfig();
+    loadPrompt();
+    loadChains();
+    refresh(true);
+    setInterval(() => refresh(false), POLL_MS);
+  }
+
+  start();
+})();
+</script>
+</body>
+</html>

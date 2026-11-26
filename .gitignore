@@ -1,0 +1,7 @@
+.state.json
+.data/
+prompts/custom.md
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

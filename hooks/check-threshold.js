@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  PLUGIN_ROOT,
+  getStatePath,
+  findTranscriptPaths,
+} from "../lib/paths.mjs";
+import { readConfig, resolveThreshold } from "../lib/config.mjs";
+import { getActivePromptInfo } from "../lib/prompt-loader.mjs";
+import { generateContextReport } from "../lib/context-report.mjs";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readStdin() {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) {
+      resolve("");
+      return;
+    }
+    let data = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on("end", () => {
+      resolve(data);
+    });
+    process.stdin.on("error", () => {
+      resolve(data);
+    });
+  });
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+export function extractConversationId(payload = {}, env = process.env) {
+  return String(
+    payload.conversation_id ||
+      payload.conversationId ||
+      payload.session_id ||
+      payload.sessionId ||
+      env.ANTIGRAVITY_CONVERSATION_ID ||
+      env.CONVERSATION_ID ||
+      ""
+  ).trim();
+}
+
+export function evaluateHandoffTrigger({
+  conversationId,
+  report,
+  config,
+  state = {},
+  envThresholdRaw = process.env.AUTO_HANDOFF_THRESHOLD,
+}) {
+  if (!report || report.error || typeof report.used_tokens !== "number") {
+    return { shouldTrigger: false, reason: "no-report" };
+  }
+
+  const resolved = resolveThreshold(report, config, envThresholdRaw);
+  const usedTokens = report.used_tokens;
+  const hitThreshold = usedTokens >= resolved.threshold;
+  const hitCompacted = Boolean(config.handoffOnCompacted && report.compacted);
+
+  if (!hitThreshold && !hitCompacted) {
+    return { shouldTrigger: false, reason: "below-threshold", resolved };
+  }
+
+  const prev = state[conversationId];
+  const retriggerDelta = Number(config.retriggerDeltaTokens) || 30000;
+  const newlyCompacted = hitCompacted && !prev?.compactedTriggered;
+
+  if (prev && typeof prev.lastTokens === "number" && !newlyCompacted) {
+    if (usedTokens < prev.lastTokens + retriggerDelta) {
+      return { shouldTrigger: false, reason: "retrigger-cooldown", resolved };
+    }
+  }
+
+  const triggerReason = hitCompacted && !hitThreshold
+    ? "compacted"
+    : hitCompacted
+      ? "threshold+compacted"
+      : "threshold";
+
+  return {
+    shouldTrigger: true,
+    triggerReason,
+    hitThreshold,
+    hitCompacted,
+    resolved,
+  };
+}
+
+export function buildSystemMessage({
+  conversationId,
+  report,
+  resolved,
+  config,
+  triggerReason,
+  promptInfo,
+  transcriptPath,
+  handoffScriptPath,
+}) {
+  const usedTokens = report.used_tokens;
+  const budgetTokens = report.request_budget_tokens || "未知";
+  const limitTokens = report.limit_tokens || "未知";
+  const modelLabel = String(report.model || report.model_id || "未知模型");
+  const compactedNote = report.compacted
+    ? " ⚠️ 检测到当前对话已触发原生压缩（compacted=true），为防止进一步失忆，建议立即交接。"
+    : "";
+
+  if (config.mode === "remind_only") {
+    const compactedRecallHint = report.compacted
+      ? ` 如需找回被原生压缩折叠的当前会话早期原文，可调用 \`handoff_search(conversationId="${conversationId}", query="...")\` + \`handoff_slice\` 按需检索。`
+      : "";
+    return (
+      `[AUTO_HANDOFF_REMINDER] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
+      `（触发阈值 ${resolved.threshold}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
+      `${compactedNote}` +
+      ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请在本次回复末尾简要提醒用户当前上下文水位已达交接阈值，可发送 \`/handoff\` 或点击侧边栏按钮手动触发交接。` +
+      compactedRecallHint
+    );
+  }
+
+  const promptLabel = promptInfo?.name
+    ? `${promptInfo.name}（${promptInfo.builtin ? "内置预设" : "自定义模板"}：\`${promptInfo.path}\`）`
+    : `${promptInfo?.isCustom ? "自定义模板" : "默认模板"}：\`${promptInfo?.path}\``;
+
+  return (
+    `[AUTO_HANDOFF_TRIGGERED] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
+    `（动态阈值 ${resolved.threshold}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
+    `${compactedNote}` +
+    ` 请立即暂停当前正在进行中的任务（即使任务只做到一半，也禁止继续修改代码、执行测试/检索或输出长篇正文），并立即按 \`handoff\` skill 流程完成交接：` +
+    `1) 读取当前生效的总结模板（${promptLabel}），将高保真结构化大总结写入当前会话 scratch 目录下的 \`handoff_summary.md\`（务必写清当前中断现场、已完成进度、未完成待办、原对话 ID \`${conversationId}\` 与旧记录路径 \`${transcriptPath}\`，并禁止在新对话直接整文件读取旧 transcript）；` +
+    `2) 执行 \`node "${handoffScriptPath}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
+    `3) 在回复中返回可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\`，并停止在当前旧对话继续推进原任务。`
+  );
+}
+
+export function evaluateHookDecision({
+  payload = {},
+  conversationId,
+  report,
+  config,
+  state = {},
+  envThresholdRaw = process.env.AUTO_HANDOFF_THRESHOLD,
+}) {
+  const hookEventName = String(payload?.hookEventName || "").trim();
+  const isStop = hookEventName === "Stop";
+
+  if (isStop) {
+    if (config?.mode !== "continue") {
+      return { shouldTrigger: false, reason: "stop-remind-only", isStop: true };
+    }
+    if (payload?.continuationActive) {
+      return { shouldTrigger: false, reason: "stop-continuation-active", isStop: true };
+    }
+    const termReason = String(payload?.terminationReason || "").trim();
+    if (termReason && termReason !== "NO_TOOL_CALL") {
+      return { shouldTrigger: false, reason: `stop-term-${termReason}`, isStop: true };
+    }
+    if (state?.[conversationId]?.handoffAt) {
+      return { shouldTrigger: false, reason: "stop-already-handed-off", isStop: true };
+    }
+  }
+
+  const evalResult = evaluateHandoffTrigger({
+    conversationId,
+    report,
+    config,
+    state,
+    envThresholdRaw,
+  });
+
+  return {
+    ...evalResult,
+    isStop,
+  };
+}
+
+export function buildHookOutput({ isStop, systemMessage }) {
+  if (isStop) {
+    return {
+      decision: "continue",
+      reason: systemMessage,
+    };
+  }
+  return {
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage,
+        },
+      },
+    ],
+  };
+}
+
+function outputEmpty() {
+  process.stdout.write("{}\n");
+}
+
+async function main() {
+  const rawInput = await readStdin();
+  let payload = {};
+  try {
+    if (rawInput && rawInput.trim()) {
+      payload = JSON.parse(rawInput);
+    }
+  } catch {
+    payload = {};
+  }
+
+  const conversationId = extractConversationId(payload, process.env);
+  if (!UUID_RE.test(conversationId)) {
+    outputEmpty();
+    return;
+  }
+
+  const config = readConfig();
+  const report = await generateContextReport({ conversationId });
+  const statePath = getStatePath();
+  const isDryRun = process.env.AUTO_HANDOFF_DRY_RUN === "1";
+  const state = readJsonSafe(statePath, {});
+
+  const evalResult = evaluateHookDecision({
+    payload,
+    conversationId,
+    report,
+    config,
+    state,
+  });
+
+  if (!evalResult.shouldTrigger) {
+    outputEmpty();
+    return;
+  }
+
+  if (!isDryRun) {
+    const prev = state[conversationId] || {};
+    state[conversationId] = {
+      ...prev,
+      lastTokens: report.used_tokens,
+      triggeredAt: new Date().toISOString(),
+      triggeredReason: evalResult.triggerReason,
+      compactedTriggered: Boolean(prev.compactedTriggered || evalResult.hitCompacted),
+    };
+    try {
+      fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n", "utf8");
+    } catch {
+      // Fail-open on state write error
+    }
+  }
+
+  const promptInfo = getActivePromptInfo({ conversationId });
+  const { transcriptPath } = findTranscriptPaths(conversationId, report.app_dir || "");
+  const handoffScriptPath = path.join(PLUGIN_ROOT, "scripts", "handoff.mjs");
+  const systemMessage = buildSystemMessage({
+    conversationId,
+    report,
+    resolved: evalResult.resolved,
+    config,
+    triggerReason: evalResult.triggerReason,
+    promptInfo,
+    transcriptPath,
+    handoffScriptPath,
+  });
+
+  const output = buildHookOutput({
+    isStop: evalResult.isStop,
+    systemMessage,
+  });
+  process.stdout.write(JSON.stringify(output) + "\n");
+}
+
+const isEntry =
+  process.argv[1] &&
+  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
+    path.resolve(process.argv[1]).toLowerCase();
+
+if (isEntry) {
+  main().catch(() => {
+    outputEmpty();
+  });
+}

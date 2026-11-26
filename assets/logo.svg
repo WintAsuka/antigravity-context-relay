@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#182230" stroke="#475569" stroke-width="2"/>
+  <!-- Source context window -->
+  <rect x="11" y="13" width="24" height="22" rx="4" fill="#0f172a" stroke="#60a5fa" stroke-width="2.2"/>
+  <rect x="15" y="19" width="16" height="3" rx="1.5" fill="#60a5fa"/>
+  <rect x="15" y="25" width="12" height="3" rx="1.5" fill="#f9ab00"/>
+  <!-- Target continuation window -->
+  <rect x="29" y="29" width="24" height="22" rx="4" fill="#0f172a" stroke="#81c995" stroke-width="2.2"/>
+  <rect x="33" y="36" width="16" height="3" rx="1.5" fill="#81c995"/>
+  <rect x="33" y="42" width="10" height="3" rx="1.5" fill="#94a3b8" opacity="0.7"/>
+  <!-- Seamless handoff relay arrow -->
+  <path d="M39 18H46C48.2 18 50 19.8 50 22V25" stroke="#81c995" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M46.5 22.5L50 26L53.5 22.5" stroke="#81c995" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

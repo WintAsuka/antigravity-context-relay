@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "auto-handoff": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/history-server.mjs"
+      ]
+    }
+  }
+}

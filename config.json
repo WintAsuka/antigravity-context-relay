@@ -1,0 +1,11 @@
+{
+  "mode": "continue",
+  "thresholdMode": "budget_ratio",
+  "budgetRatio": 0.75,
+  "fixedThresholdTokens": 200000,
+  "fallbackThresholdTokens": 200000,
+  "minThresholdTokens": 80000,
+  "retriggerDeltaTokens": 30000,
+  "handoffOnCompacted": true,
+  "modelOverrides": {}
+}
