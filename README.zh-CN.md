@@ -2,7 +2,7 @@
 
 [English README](README.md)
 
-面向 **Google Antigravity**（桌面端为主，兼容 CLI）的**纯本地、零外部依赖**上下文监控、动态自动交接、多模板管理与历史切片检索插件。
+面向 **Google Antigravity**（桌面端、`antigravity-ide` 与 CLI `antigravity-cli`）的**纯本地、零外部依赖**上下文监控、动态自动交接、多模板管理与历史切片检索插件。
 
 **设立目标**：全面提升 Antigravity 在**长程复杂任务托管**中的稳定性与可控性。把容易在单会话内被原生强制压缩摧毁的跨阶段长任务（累计 **2M–3M+ tokens** 的任务链），拆解为可预览、可接力、不丢约束的干净会话链（`<原标题> (续1)` → `(续2)` → …），让挂机跑长任务时既能“放手去干别的”，又不用担心中途失忆脱轨。
 
@@ -21,7 +21,8 @@
 - **彻底独立、零依赖**：纯 Node.js ESM 实现（不依赖 Python 或任何第三方 npm 包）。在 Node 22.5+ 上直接使用内置 `node:sqlite` 解析会话数据库；在老版本或缺少 `.db` 时自动降级到 `transcript.jsonl` 估算，真正跨平台可用。
 - **中英双语彻底隔离与一键切换**：
   - 仓库默认使用纯英文（`"language": "en"`），将中英两套静态宿主清单（`locales/en/` 与 `locales/zh/`）、内置总结模板（`prompts/` 与 `prompts/zh/`）、侧边栏界面语言包（`sidecars/handoff/locales/{en,zh}.json`）、Hook 提示词、MCP 紧凑输出及续接命名规则（英文 `(Part 2)` → `(Part 3)` vs 中文 `(续1)` → `(续2)`）彻底隔离、互不混杂。
-  - 可在侧边栏顶栏点击 `ZH` / `EN` 按钮随时一键切换（自动写回 `config.json` 并同步 `plugin.json`、`rules/AGENTS.md` 与 `skills/handoff/SKILL.md`），或安装时直接指定 `--lang zh`；跨语言续接时自动在 `(Part N)` 与 `(续N)` 之间平滑换算编号。
+  - 可在侧边栏顶栏点击 `ZH` / `EN` 按钮随时一键切换（自动写回 `~/.gemini/auto-handoff/config.json` 并同步 `plugin.json`、`rules/AGENTS.md` 与 `skills/handoff/SKILL.md`），或安装时直接指定 `--lang zh`；跨语言续接时自动在 `(Part N)` 与 `(续N)` 之间平滑换算编号。
+- **用户状态目录解耦与多宿主兼容**：用户配置（`~/.gemini/auto-handoff/config.json`）、运行状态（`~/.gemini/auto-handoff/state.json`）、历史链账本、档案、自定义模板、FTS5 索引与模型目录均独立存放于插件目录之外，升级/覆盖安装插件不会丢失任何个人设置与状态；会话与日志探测兼容 `antigravity`（桌面端）、`antigravity-cli` 与 `antigravity-ide`。
 - **实时上下文监控面板**：侧边栏完整提供 100 格 1% 用量点阵、14 项分类 token 明细、Checkpoints 状态、当前上下文文件列表与 CLI 格式 `Copy as text` 导出，同时叠加交接水位进度条、交接链胶囊条与一键 `/handoff` 按钮。
 - **零滞后任务途中 + 回合收尾双保险触发**：
   - **尾部实时增量计数**：[lib/context-report.mjs](lib/context-report.mjs) 在最新 `gen_metadata` 快照之外继续累加 `steps` 表中刚完成的 `PLANNER_RESPONSE` 与工具输出结果，消除 1 轮延迟。
@@ -52,7 +53,7 @@
 git clone https://github.com/WintAsuka/antigravity-auto-handoff.git
 cd antigravity-auto-handoff
 
-# 安装中文版到 ~/.gemini/config/plugins/auto-handoff（桌面端推荐；自动保留已有 config.json 阈值与用户模板）
+# 安装中文版到 ~/.gemini/config/plugins/auto-handoff（桌面端推荐；自动保留 ~/.gemini/auto-handoff/config.json、state.json 与用户模板）
 node scripts/install.mjs --lang zh
 
 # 或使用默认纯英文安装
@@ -64,9 +65,9 @@ node scripts/install.mjs
 
 重启 Antigravity 桌面端，在 Customizations 中开启 **Auto Handoff**，即可在右侧面板打开 **Auto Handoff**。
 
-## 核心配置（`config.json`）
+## 核心配置（`~/.gemini/auto-handoff/config.json`）
 
-所有参数均可直接在侧边栏「交接设置」中可视化调节，或直接编辑 `config.json`：
+用户配置独立持久化于 `~/.gemini/auto-handoff/config.json`，会话触发状态存于 `~/.gemini/auto-handoff/state.json`（仓库/插件目录中的 `config.json` 仅作默认初始模板与旧版兜底）。所有参数均可直接在侧边栏「交接设置」中可视化调节，或直接编辑 `~/.gemini/auto-handoff/config.json`：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -83,22 +84,29 @@ node scripts/install.mjs
 | `handoffOnCompacted` | `true` | 检测到原生压缩（`compacted=true`）时立即触发交接 |
 | `seamlessMode` | `false` | Codex 风格无感续跑模式：全局为默认版时自动选用 `codex-seamless`、隐藏显式交接框防止复述/重读，并保留 `(续N)` / `(Part N)` 标题 |
 | `autoArchivePrevious` | `false` | 仅在续接对话创建与历史链入库成功后，自动调用 `UpdateConversation` 归档上一代旧对话 |
+| `subagentMode` | `"codex_relay"` | 子代理（subagent）上下文策略：`"codex_relay"`（默认推荐：触发时走 Codex 扁平接力并记入独立子代理序列，由父会话派兄弟子代理续跑，绝不污染主列表）、`"skip"`（跳过检测）或 `"standard"`（跟随主会话标准流程） |
+| `skipSubagents` | `false` | 兼容旧版开关，始终与 `subagentMode === "skip"` 保持同步 |
 | `modelOverrides` | `{}` | 按模型名/ID 覆写阈值，支持单数字或 `{ "soft": N, "hard": M }` 对象 |
 
 环境变量覆写：
+- `AUTO_HANDOFF_DISABLE=1`：关闭 Auto Handoff 钩子检测（自动放行，不触发交接也不拦截日志读取）。
+- `AUTO_HANDOFF_SUBAGENT_MODE`：覆写 `subagentMode`（`codex_relay` / `skip` / `standard`）。
+- `AUTO_HANDOFF_DATA_DIR`：覆写用户状态与配置存储目录（默认为 `~/.gemini/auto-handoff`）。
 - `AUTO_HANDOFF_THRESHOLD`：强制指定数字阈值（或 `"soft-hard"` 区间，如 `"120000-150000"`）。
 - `AUTO_HANDOFF_SOFT_THRESHOLD`：当 `AUTO_HANDOFF_THRESHOLD` 为单数字时，可选指定软提醒 Token 阈值。
-- `AUTO_HANDOFF_DRY_RUN=1`：仅评估阈值，不写入 `.state.json`。
+- `AUTO_HANDOFF_DRY_RUN=1`：仅评估阈值，不写入 `state.json`。
 
-## 运行测试
+## 运行测试与贡献说明
 
 ```bash
 node tests/run-tests.mjs
 ```
 
+贡献者在修改 `locales/en/*` 后，请运行 `npm run sync-locales`，确保根目录的 `plugin.json`、`rules/AGENTS.md` 与 `skills/handoff/SKILL.md` 与 `locales/en/*` 保持字节级一致。
+
 ## 致谢与来源声明
 
-- 本项目的会话数据库 protobuf 解析与上下文监控面板前端布局（[lib/context-report.mjs](lib/context-report.mjs)、[sidecars/handoff/main.mjs](sidecars/handoff/main.mjs)、[sidecars/handoff/index.html](sidecars/handoff/index.html)）基于 **Dimitrios Ioannidis** 开源的 **[antigravity-desktop-context](https://github.com/dimitr-io/antigravity-desktop-context)**（MIT License）移植为纯 Node.js 并做扩展，已保留原作者 MIT 版权声明。
+- 本项目的会话数据库 protobuf 解析与上下文监控面板前端布局（[lib/context-report.mjs](lib/context-report.mjs)、[sidecars/handoff/main.mjs](sidecars/handoff/main.mjs)、[sidecars/handoff/handlers.mjs](sidecars/handoff/handlers.mjs)、`sidecars/handoff/ui/*`）基于 **Dimitrios Ioannidis** 开源的 **[antigravity-desktop-context](https://github.com/dimitr-io/antigravity-desktop-context)**（MIT License）移植为纯 Node.js 并做扩展，已保留原作者 MIT 版权声明。
 
 ## 开源协议
 

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -10,9 +11,25 @@ import { fileURLToPath } from "node:url";
 import {
   PLUGIN_ROOT,
   findConversationDb,
+  findExistingModelCatalogPath,
   findTranscriptPaths,
+  getAppDirs,
+  getChainsPath,
+  getConfigPath,
+  getDataDir,
   getDigestPath,
+  getHistoryIndexPath,
+  getModelCatalogPath,
+  getStatePath,
+  inferAppDirFromPath,
 } from "../lib/paths.mjs";
+import {
+  readJsonSafe,
+  updateJsonLocked,
+  withFileLock,
+  writeJsonAtomic,
+  writeTextAtomic,
+} from "../lib/file-lock.mjs";
 import {
   DEFAULT_CONFIG,
   normalizeLanguage,
@@ -33,8 +50,16 @@ import {
   saveCustomPrompt,
   resetCustomPrompt,
 } from "../lib/prompt-loader.mjs";
-import { getBuiltinPresets, getApiErrorMessages } from "../lib/i18n.mjs";
-import { generateContextReport } from "../lib/context-report.mjs";
+import {
+  getBuiltinPresets,
+  getApiErrorMessages,
+  syncStaticLocaleFiles,
+} from "../lib/i18n.mjs";
+import {
+  generateContextReport,
+  inspectConversationMeta,
+  inspectConversationSubagent,
+} from "../lib/context-report.mjs";
 import {
   splitSummaryAndDigest,
   extractObjectiveSkeleton,
@@ -44,6 +69,7 @@ import {
   formatCompactSearchText,
   getHandoffTimeline,
   searchIndexedNodes,
+  syncIndexForNodes,
 } from "../lib/history-index.mjs";
 import {
   searchTranscript,
@@ -53,12 +79,20 @@ import {
   timelineHandoff,
   handleJsonRpcMessage,
 } from "../mcp/history-server.mjs";
-import { recordHandoffLink, listAllChains } from "../lib/chains.mjs";
+import {
+  recordHandoffLink,
+  recordSubagentRelayLink,
+  recordSubagentCheckpoint,
+  listAllChains,
+  getChainForConversation,
+} from "../lib/chains.mjs";
 import {
   evaluateHandoffTrigger,
   evaluateHookDecision,
   buildHookOutput,
   buildSystemMessage,
+  resolveEffectiveSubagentMode,
+  buildSubagentRelayMessage,
 } from "../hooks/check-threshold.js";
 import { inspectToolCall } from "../hooks/guard-transcript.js";
 import {
@@ -66,7 +100,14 @@ import {
   buildHandoffPrompt,
   archivePreviousConversation,
 } from "../scripts/handoff.mjs";
+import { buildSubagentRelayHeader } from "../scripts/subagent-relay.mjs";
 import { installPlugin, resolvePluginTargetDir } from "../scripts/install.mjs";
+import { parseLangArg } from "../scripts/sync-locales.mjs";
+import {
+  createSidecarHandlers,
+  renderSidecarHtml,
+  validateLocalRequest,
+} from "../sidecars/handoff/handlers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -75,11 +116,65 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function withEnv(envPatch, fn) {
+  const prev = {};
+  for (const key of Object.keys(envPatch)) {
+    prev[key] = process.env[key];
+    if (envPatch[key] === undefined || envPatch[key] === null) {
+      delete process.env[key];
+    } else {
+      process.env[key] = String(envPatch[key]);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [key, val] of Object.entries(prev)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  }
+}
+
+function pbVarint(n) {
+  let v = BigInt(n);
+  const out = [];
+  while (true) {
+    const b = Number(v & 0x7fn);
+    v >>= 7n;
+    if (v > 0n) out.push(b | 0x80);
+    else {
+      out.push(b);
+      return Buffer.from(out);
+    }
+  }
+}
+
+function pbBytes(fn, buf) {
+  return Buffer.concat([pbVarint((fn << 3) | 2), pbVarint(buf.length), buf]);
+}
+
+function pbStr(fn, s) {
+  return pbBytes(fn, Buffer.from(s, "utf8"));
+}
+
+function pbInt(fn, v) {
+  return Buffer.concat([pbVarint((fn << 3) | 0), pbVarint(v)]);
+}
+
 function runSubprocess(scriptPath, { args = [], stdin = "", env = {} } = {}) {
   return new Promise((resolve, reject) => {
+    const childEnv = { ...process.env };
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined || v === null) {
+        delete childEnv[k];
+      } else {
+        childEnv[k] = String(v);
+      }
+    }
     const child = spawn(process.execPath, [scriptPath, ...args], {
       cwd: ROOT,
-      env: { ...process.env, ...env },
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -251,12 +346,14 @@ async function testConfigAndThresholds() {
 async function testPromptLoader() {
   const fakeGemini = makeTempDir("ah-prompt-");
   const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   const customPath = path.join(ROOT, "prompts", "custom.md");
   const hadCustomBefore = fs.existsSync(customPath);
   const backup = hadCustomBefore ? fs.readFileSync(customPath, "utf8") : "";
 
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
     if (hadCustomBefore) fs.unlinkSync(customPath);
 
     // 1) 5 built-in presets & bilingual structured sections
@@ -418,6 +515,8 @@ async function testPromptLoader() {
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
     if (hadCustomBefore) {
       fs.writeFileSync(customPath, backup, "utf8");
     } else if (fs.existsSync(customPath)) {
@@ -431,8 +530,10 @@ async function testContextReportAndFallback() {
   // 1) Synthetic transcript-only fallback test
   const fakeGemini = makeTempDir("ah-gemini-");
   const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
     const convId = "11111111-2222-3333-4444-555555555555";
     const logsDir = path.join(fakeGemini, "antigravity", "brain", convId, ".system_generated", "logs");
     fs.mkdirSync(logsDir, { recursive: true });
@@ -459,14 +560,18 @@ async function testContextReportAndFallback() {
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
     fs.rmSync(fakeGemini, { recursive: true, force: true });
   }
 
   // 2) Explicit db path under antigravity-cli/conversations/ resolves app_dir === "antigravity-cli"
   const cliGemini = makeTempDir("ah-cli-appdir-");
   const prevCliGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevCliDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = cliGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
     const cliConvId = "66666666-7777-8888-9999-000000000001";
     const cliLogs = path.join(cliGemini, "antigravity-cli", "brain", cliConvId, ".system_generated", "logs");
     fs.mkdirSync(cliLogs, { recursive: true });
@@ -483,6 +588,8 @@ async function testContextReportAndFallback() {
   } finally {
     if (prevCliGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevCliGemini;
+    if (prevCliDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevCliDataDir;
     fs.rmSync(cliGemini, { recursive: true, force: true });
   }
 
@@ -490,22 +597,6 @@ async function testContextReportAndFallback() {
   const sqliteMod = await import("node:sqlite").catch(() => null);
   if (sqliteMod && typeof sqliteMod.DatabaseSync === "function") {
     const { DatabaseSync } = sqliteMod;
-    const pbVarint = (n) => {
-      let v = BigInt(n);
-      const out = [];
-      while (true) {
-        const b = Number(v & 0x7fn);
-        v >>= 7n;
-        if (v > 0n) out.push(b | 0x80);
-        else {
-          out.push(b);
-          return Buffer.from(out);
-        }
-      }
-    };
-    const pbBytes = (fn, buf) => Buffer.concat([pbVarint((fn << 3) | 2), pbVarint(buf.length), buf]);
-    const pbStr = (fn, s) => pbBytes(fn, Buffer.from(s, "utf8"));
-    const pbInt = (fn, v) => Buffer.concat([pbVarint((fn << 3) | 0), pbVarint(v)]);
 
     const tailDir = makeTempDir("ah-sql-");
     try {
@@ -567,8 +658,10 @@ async function testContextReportAndFallback() {
 async function testMcpSearchSliceAndChain() {
   const fakeGemini = makeTempDir("ah-mcp-");
   const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
     const oldId = "11111111-1111-1111-1111-111111111111";
     const newId = "22222222-2222-2222-2222-222222222222";
     const oldLogs = path.join(fakeGemini, "antigravity", "brain", oldId, ".system_generated", "logs");
@@ -1160,11 +1253,80 @@ async function testMcpSearchSliceAndChain() {
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
     fs.rmSync(fakeGemini, { recursive: true, force: true });
   }
 }
 
 async function testHooksAndHandoffScripts() {
+  // Dry-run threshold hook subprocess on live conversation if present (read-only + isolated data dir)
+  const sampleId = "5a61eb08-edac-423d-8f2d-9a236ba12a70";
+  if (findConversationDb(sampleId)) {
+    const liveDryDataDir = makeTempDir("ah-live-dry-");
+    try {
+      writeJsonAtomic(path.join(liveDryDataDir, "config.json"), {
+        language: "en",
+        mode: "continue",
+        seamlessMode: false,
+      });
+      const preRes = await runSubprocess(path.join(ROOT, "hooks", "check-threshold.js"), {
+        stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: sampleId }),
+        env: {
+          AUTO_HANDOFF_DATA_DIR: liveDryDataDir,
+          AUTO_HANDOFF_DRY_RUN: "1",
+          AUTO_HANDOFF_THRESHOLD: "1000",
+        },
+      });
+      assert.equal(preRes.code, 0);
+      assert.equal(preRes.stderr.trim(), "");
+      const parsed = JSON.parse(preRes.stdout);
+      assert.ok(Array.isArray(parsed.injectSteps) && parsed.injectSteps.length === 1);
+      assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("[AUTO_HANDOFF_TRIGGERED]"));
+      assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("Immediately pause"));
+      assert.equal(/[\u4e00-\u9fff]/.test(parsed.injectSteps[0].systemMessage.systemMessage), false);
+
+      const stopRes = await runSubprocess(path.join(ROOT, "hooks", "check-threshold.js"), {
+        stdin: JSON.stringify({
+          hookEventName: "Stop",
+          terminationReason: "NO_TOOL_CALL",
+          continuationActive: false,
+          conversationId: sampleId,
+        }),
+        env: {
+          AUTO_HANDOFF_DATA_DIR: liveDryDataDir,
+          AUTO_HANDOFF_DRY_RUN: "1",
+          AUTO_HANDOFF_THRESHOLD: "1000",
+        },
+      });
+      assert.equal(stopRes.code, 0);
+      assert.equal(stopRes.stderr.trim(), "");
+      const stopParsed = JSON.parse(stopRes.stdout);
+      assert.equal(stopParsed.decision, "continue");
+      assert.ok(stopParsed.reason.includes("[AUTO_HANDOFF_TRIGGERED]"));
+      assert.equal(/[\u4e00-\u9fff]/.test(stopParsed.reason), false);
+    } finally {
+      fs.rmSync(liveDryDataDir, { recursive: true, force: true });
+    }
+  }
+
+  const hooksGemini = makeTempDir("ah-hooks-env-");
+  try {
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: hooksGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+      async () => {
+        await runHooksAndHandoffSuiteBody();
+      }
+    );
+  } finally {
+    fs.rmSync(hooksGemini, { recursive: true, force: true });
+  }
+}
+
+async function runHooksAndHandoffSuiteBody() {
   // 1) Guard PreToolUse hook (bilingual)
   const enDeny = inspectToolCall({
     toolCall: {
@@ -1633,38 +1795,6 @@ async function testHooksAndHandoffScripts() {
     false
   );
 
-  // Dry-run threshold hook subprocess on live conversation if present
-  const sampleId = "5a61eb08-edac-423d-8f2d-9a236ba12a70";
-  if (findConversationDb(sampleId)) {
-    const preRes = await runSubprocess(path.join(ROOT, "hooks", "check-threshold.js"), {
-      stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: sampleId }),
-      env: { AUTO_HANDOFF_DRY_RUN: "1", AUTO_HANDOFF_THRESHOLD: "1000" },
-    });
-    assert.equal(preRes.code, 0);
-    assert.equal(preRes.stderr.trim(), "");
-    const parsed = JSON.parse(preRes.stdout);
-    assert.ok(Array.isArray(parsed.injectSteps) && parsed.injectSteps.length === 1);
-    assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("[AUTO_HANDOFF_TRIGGERED]"));
-    assert.ok(parsed.injectSteps[0].systemMessage.systemMessage.includes("Immediately pause"));
-    assert.equal(/[\u4e00-\u9fff]/.test(parsed.injectSteps[0].systemMessage.systemMessage), false);
-
-    const stopRes = await runSubprocess(path.join(ROOT, "hooks", "check-threshold.js"), {
-      stdin: JSON.stringify({
-        hookEventName: "Stop",
-        terminationReason: "NO_TOOL_CALL",
-        continuationActive: false,
-        conversationId: sampleId,
-      }),
-      env: { AUTO_HANDOFF_DRY_RUN: "1", AUTO_HANDOFF_THRESHOLD: "1000" },
-    });
-    assert.equal(stopRes.code, 0);
-    assert.equal(stopRes.stderr.trim(), "");
-    const stopParsed = JSON.parse(stopRes.stdout);
-    assert.equal(stopParsed.decision, "continue");
-    assert.ok(stopParsed.reason.includes("[AUTO_HANDOFF_TRIGGERED]"));
-    assert.equal(/[\u4e00-\u9fff]/.test(stopParsed.reason), false);
-  }
-
   // 3) handoff.mjs dry-run & bilingual title/prompt builders
   assert.equal(computeNextTitle("Demo", "en"), "Demo (Part 2)");
   assert.equal(computeNextTitle("Demo (Part 2)", "en"), "Demo (Part 3)");
@@ -1989,6 +2119,16 @@ async function testStaticHygieneAndSyntax() {
     JSON.parse(fs.readFileSync(path.join(ROOT, rel), "utf8"));
   }
 
+  // Verify plugin.json package metadata fields
+  const rootPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, "plugin.json"), "utf8"));
+  assert.equal(typeof rootPlugin.author, "string");
+  assert.ok(rootPlugin.author.trim().length > 0);
+  assert.equal(typeof rootPlugin.homepage, "string");
+  assert.ok(rootPlugin.homepage.startsWith("https://"));
+  assert.ok(rootPlugin.repository && typeof rootPlugin.repository === "object");
+  assert.equal(typeof rootPlugin.repository.url, "string");
+  assert.ok(rootPlugin.repository.url.startsWith("https://"));
+
   // Sidecar locale parity check (identical sorted keys + non-empty string values)
   const sidecarEn = JSON.parse(
     fs.readFileSync(path.join(ROOT, "sidecars/handoff/locales/en.json"), "utf8")
@@ -2006,7 +2146,7 @@ async function testStaticHygieneAndSyntax() {
     assert.ok(sidecarZh[k].length > 0, `Empty zh locale string for key: ${k}`);
   }
 
-  // Zero CJK in all 13 pure-English repo files
+  // Zero CJK in all pure-English repo files (including modular sidecar UI files)
   const pureEnglishFiles = [
     "plugin.json",
     "rules/AGENTS.md",
@@ -2020,7 +2160,14 @@ async function testStaticHygieneAndSyntax() {
     "prompts/presets/creative-rp.md",
     "prompts/presets/codex-seamless.md",
     "sidecars/handoff/locales/en.json",
-    "sidecars/handoff/index.html",
+    "sidecars/handoff/ui/template.html",
+    "sidecars/handoff/ui/styles.css",
+    "sidecars/handoff/ui/state.js",
+    "sidecars/handoff/ui/settings.js",
+    "sidecars/handoff/ui/prompt.js",
+    "sidecars/handoff/ui/history.js",
+    "sidecars/handoff/ui/monitor.js",
+    "CONTRIBUTING.md",
   ];
   for (const rel of pureEnglishFiles) {
     const text = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -2070,20 +2217,31 @@ async function testStaticHygieneAndSyntax() {
     assert.ok(apiErrZh[k].length > 0, `Empty zh API error message: ${k}`);
   }
 
-  // Sidecar HTML data-i18n* and t('...') keys (including monitor.cat.*) all exist in en.json & zh.json
-  const html = fs.readFileSync(path.join(ROOT, "sidecars", "handoff", "index.html"), "utf8");
-  const htmlKeys = new Set();
-  for (const m of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) htmlKeys.add(m[1]);
-  for (const m of html.matchAll(/\bt\(\s*['"]([^'"]+)['"]/g)) htmlKeys.add(m[1]);
-  for (const m of html.matchAll(/monitor\.cat\.[a-z_]+/g)) htmlKeys.add(m[0]);
-  assert.ok(htmlKeys.size > 0);
-  for (const k of htmlKeys) {
-    assert.ok(k in sidecarEn, `Missing sidecar en.json key referenced in index.html: ${k}`);
-    assert.ok(k in sidecarZh, `Missing sidecar zh.json key referenced in index.html: ${k}`);
+  // Sidecar modular UI data-i18n*, t('...'), and monitor.cat.* keys exist in both en.json & zh.json
+  const uiI18nFiles = [
+    "sidecars/handoff/ui/template.html",
+    "sidecars/handoff/ui/state.js",
+    "sidecars/handoff/ui/settings.js",
+    "sidecars/handoff/ui/prompt.js",
+    "sidecars/handoff/ui/history.js",
+    "sidecars/handoff/ui/monitor.js",
+  ];
+  const uiKeys = new Set();
+  for (const rel of uiI18nFiles) {
+    const uiText = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    for (const m of uiText.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) uiKeys.add(m[1]);
+    for (const m of uiText.matchAll(/\bt\(\s*['"]([^'"]+)['"]/g)) uiKeys.add(m[1]);
+    for (const m of uiText.matchAll(/monitor\.cat\.[a-z_]+/g)) uiKeys.add(m[0]);
+  }
+  assert.ok(uiKeys.size > 0);
+  for (const k of uiKeys) {
+    assert.ok(k in sidecarEn, `Missing sidecar en.json key referenced in UI: ${k}`);
+    assert.ok(k in sidecarZh, `Missing sidecar zh.json key referenced in UI: ${k}`);
   }
 
   const jsFiles = [
     "lib/paths.mjs",
+    "lib/file-lock.mjs",
     "lib/chains.mjs",
     "lib/config.mjs",
     "lib/i18n.mjs",
@@ -2095,18 +2253,37 @@ async function testStaticHygieneAndSyntax() {
     "hooks/check-threshold.js",
     "hooks/guard-transcript.js",
     "scripts/handoff.mjs",
+    "scripts/subagent-relay.mjs",
     "scripts/install.mjs",
+    "scripts/sync-locales.mjs",
     "sidecars/handoff/main.mjs",
+    "sidecars/handoff/handlers.mjs",
+    "sidecars/handoff/ui/state.js",
+    "sidecars/handoff/ui/settings.js",
+    "sidecars/handoff/ui/prompt.js",
+    "sidecars/handoff/ui/history.js",
+    "sidecars/handoff/ui/monitor.js",
     "tests/run-tests.mjs",
   ];
   for (const rel of jsFiles) {
     execFileSync(process.execPath, ["--check", path.join(ROOT, rel)], { stdio: "pipe" });
   }
 
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  // Render assembled Sidecar HTML and compile its inline script via vm.Script
+  const renderedHtml = renderSidecarHtml({ language: "en", dict: sidecarEn });
+  assert.ok(renderedHtml.includes('<html lang="en">'));
+  assert.ok(renderedHtml.includes("window.__AUTO_HANDOFF_I18N__"));
+  assert.equal(renderedHtml.includes("/*__AUTO_HANDOFF_STYLES__*/"), false);
+  assert.equal(renderedHtml.includes("/*__AUTO_HANDOFF_I18N_BOOTSTRAP__*/"), false);
+  assert.equal(renderedHtml.includes("/*__AUTO_HANDOFF_SCRIPTS__*/"), false);
+  assert.equal(/[\u4e00-\u9fff]/.test(renderedHtml), false, "Unexpected CJK in rendered EN HTML");
+
+  const scripts = [...renderedHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map((m) => m[1])
+    .filter((code) => code.trim().length > 0);
   assert.ok(scripts.length >= 1);
-  for (const m of scripts) {
-    new vm.Script(m[1], { filename: "sidecars/handoff/index.html" });
+  for (const code of scripts) {
+    new vm.Script(code, { filename: "sidecars/handoff/rendered.html" });
   }
 
   // Ensure no machine-specific paths leaked into repo files
@@ -2131,6 +2308,1491 @@ async function testStaticHygieneAndSyntax() {
   }
 }
 
+async function testFileLock() {
+  const tmpDir = makeTempDir("ah-lock-");
+  try {
+    const targetFile = path.join(tmpDir, "data.json");
+    const lockPath = `${targetFile}.lock`;
+
+    // 1) Normal lock & release on success and error
+    const val = withFileLock(targetFile, () => {
+      assert.equal(fs.existsSync(lockPath), true);
+      return 42;
+    });
+    assert.equal(val, 42);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    assert.throws(
+      () =>
+        withFileLock(targetFile, () => {
+          assert.equal(fs.existsSync(lockPath), true);
+          throw new Error("inner boom");
+        }),
+      /inner boom/
+    );
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Async lock release
+    const asyncVal = await withFileLock(targetFile, async () => {
+      assert.equal(fs.existsSync(lockPath), true);
+      await Promise.resolve();
+      return "async-ok";
+    });
+    assert.equal(asyncVal, "async-ok");
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 2) Stale lock recovery based on mtimeMs > staleMs
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999 }), "utf8");
+    const past = new Date(Date.now() - 10_000);
+    fs.utimesSync(lockPath, past, past);
+    const recovered = withFileLock(
+      targetFile,
+      () => "stale-recovered",
+      { staleMs: 500, timeoutMs: 200, retryDelayMs: 10 }
+    );
+    assert.equal(recovered, "stale-recovered");
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 3) Active lock contention: strict throws, fail-open executes without deleting holder lock
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 12345 }), "utf8");
+    let strictRan = false;
+    assert.throws(
+      () =>
+        withFileLock(
+          targetFile,
+          () => {
+            strictRan = true;
+          },
+          { strict: true, staleMs: 30_000, timeoutMs: 60, retryDelayMs: 10 }
+        ),
+      (err) => err && (err.code === "EEXIST" || /lock/i.test(err.message))
+    );
+    assert.equal(strictRan, false);
+    assert.equal(fs.existsSync(lockPath), true);
+
+    const failOpenRes = withFileLock(
+      targetFile,
+      () => "fail-open-ok",
+      { strict: false, staleMs: 30_000, timeoutMs: 60, retryDelayMs: 10 }
+    );
+    assert.equal(failOpenRes, "fail-open-ok");
+    assert.equal(fs.existsSync(lockPath), true);
+    fs.unlinkSync(lockPath);
+
+    // 4) updateJsonLocked with seedFromPath & zero leftover lock/tmp files
+    const seedPath = path.join(tmpDir, "legacy.json");
+    const lockedDest = path.join(tmpDir, "state.json");
+    writeJsonAtomic(seedPath, { existing: 1, count: 2 });
+
+    const seededRes = updateJsonLocked(
+      lockedDest,
+      (cur) => {
+        cur.count += 5;
+        cur.added = true;
+        return cur;
+      },
+      {},
+      { seedFromPath: seedPath }
+    );
+    assert.deepEqual(seededRes, { existing: 1, count: 7, added: true });
+    assert.deepEqual(readJsonSafe(lockedDest, {}), { existing: 1, count: 7, added: true });
+    assert.deepEqual(readJsonSafe(seedPath, {}), { existing: 1, count: 2 });
+
+    const fallbackObj = { unchanged: true };
+    fs.writeFileSync(path.join(tmpDir, "corrupt.json"), "{bad", "utf8");
+    assert.deepEqual(readJsonSafe(path.join(tmpDir, "corrupt.json"), fallbackObj), fallbackObj);
+
+    const remainingEntries = fs.readdirSync(tmpDir);
+    assert.equal(remainingEntries.some((n) => n.endsWith(".lock") || n.endsWith(".tmp")), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function testDecoupledPathsMigrationAndAppDirs() {
+  const tmpRoot = makeTempDir("ah-v21-paths-");
+  const fakeGemini = path.join(tmpRoot, "gemini");
+  const customDataDir = path.join(tmpRoot, "custom-data");
+  try {
+    // 1) Default decoupled paths under <ANTIGRAVITY_GEMINI_DIR>/auto-handoff
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
+        ANTIGRAVITY_CLI: undefined,
+      },
+      async () => {
+        const expectedBase = path.join(fakeGemini, "auto-handoff");
+        assert.equal(getConfigPath(), path.join(expectedBase, "config.json"));
+        assert.equal(getStatePath(), path.join(expectedBase, "state.json"));
+        assert.equal(getDataDir(), path.join(expectedBase, "data"));
+        assert.equal(getModelCatalogPath(), path.join(expectedBase, "data", "model-catalog.json"));
+
+        // 2) subagentMode defaults to "codex_relay" and synchronizes legacy skipSubagents
+        assert.equal(DEFAULT_CONFIG.subagentMode, "codex_relay");
+        assert.equal(DEFAULT_CONFIG.skipSubagents, false);
+        assert.equal(normalizeConfig({}).subagentMode, "codex_relay");
+        assert.equal(normalizeConfig({}).skipSubagents, false);
+        assert.equal(normalizeConfig({ skipSubagents: true }).subagentMode, "skip");
+        assert.equal(normalizeConfig({ skipSubagents: true }).skipSubagents, true);
+        assert.equal(normalizeConfig({ skipSubagents: false }).subagentMode, "standard");
+        assert.equal(normalizeConfig({ skipSubagents: false }).skipSubagents, false);
+        assert.equal(normalizeConfig({ subagentMode: "invalid" }).subagentMode, "codex_relay");
+        const writtenSkip = writeConfig({ skipSubagents: true });
+        assert.equal(writtenSkip.subagentMode, "skip");
+        assert.equal(writtenSkip.skipSubagents, true);
+        const writtenRelay = writeConfig({ subagentMode: "codex_relay" });
+        assert.equal(writtenRelay.subagentMode, "codex_relay");
+        assert.equal(writtenRelay.skipSubagents, false);
+        assert.equal(readConfig().subagentMode, "codex_relay");
+
+        // 3) antigravity-ide discovery & inference
+        assert.deepEqual(getAppDirs(), ["antigravity", "antigravity-cli", "antigravity-ide"]);
+        process.env.ANTIGRAVITY_CLI = "1";
+        assert.deepEqual(getAppDirs(), ["antigravity-cli", "antigravity", "antigravity-ide"]);
+        delete process.env.ANTIGRAVITY_CLI;
+
+        assert.equal(
+          inferAppDirFromPath("C:\\Users\\demo\\.gemini\\antigravity-ide\\conversations\\abc.db"),
+          "antigravity-ide"
+        );
+        assert.equal(
+          inferAppDirFromPath("/home/demo/.gemini/antigravity-cli/brain/abc/.system_generated/logs"),
+          "antigravity-cli"
+        );
+        assert.equal(
+          inferAppDirFromPath("/home/demo/.gemini/antigravity/conversations/abc.db"),
+          "antigravity"
+        );
+
+        const ideConvId = "12121212-3434-5656-7878-909090909090";
+        const ideLogs = path.join(fakeGemini, "antigravity-ide", "brain", ideConvId, ".system_generated", "logs");
+        fs.mkdirSync(ideLogs, { recursive: true });
+        fs.writeFileSync(path.join(ideLogs, "transcript.jsonl"), "{}\n", "utf8");
+        const ideTr = findTranscriptPaths(ideConvId);
+        assert.equal(ideTr.exists, true);
+        assert.equal(ideTr.appDir, "antigravity-ide");
+      }
+    );
+
+    // 4) AUTO_HANDOFF_DATA_DIR override
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: customDataDir,
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
+      },
+      async () => {
+        assert.equal(getConfigPath(), path.join(customDataDir, "config.json"));
+        assert.equal(getStatePath(), path.join(customDataDir, "state.json"));
+        assert.equal(getDataDir(), path.join(customDataDir, "data"));
+        assert.equal(getModelCatalogPath(), path.join(customDataDir, "data", "model-catalog.json"));
+      }
+    );
+
+    // 5) syncStaticLocaleFiles skips .git repo by default and writes with { allowGitRepo: true }
+    const gitRepoTmp = path.join(tmpRoot, "git-repo");
+    fs.mkdirSync(path.join(gitRepoTmp, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(gitRepoTmp, "locales", "en"), { recursive: true });
+    fs.mkdirSync(path.join(gitRepoTmp, "rules"), { recursive: true });
+    fs.mkdirSync(path.join(gitRepoTmp, "skills", "handoff"), { recursive: true });
+    fs.writeFileSync(path.join(gitRepoTmp, "locales", "en", "plugin.json"), '{"name":"synced-en"}\n', "utf8");
+    fs.writeFileSync(path.join(gitRepoTmp, "locales", "en", "AGENTS.md"), "# Synced Rules\n", "utf8");
+    fs.writeFileSync(path.join(gitRepoTmp, "locales", "en", "SKILL.md"), "# Synced Skill\n", "utf8");
+    fs.writeFileSync(path.join(gitRepoTmp, "plugin.json"), '{"name":"old"}\n', "utf8");
+
+    const skippedRes = syncStaticLocaleFiles(gitRepoTmp, "en");
+    assert.deepEqual(skippedRes, {
+      language: "en",
+      synced: false,
+      skipped: true,
+      reason: "git-repo",
+      files: [],
+    });
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "plugin.json"), "utf8"), '{"name":"old"}\n');
+
+    const forcedRes = syncStaticLocaleFiles(gitRepoTmp, "en", { allowGitRepo: true });
+    assert.equal(forcedRes.synced, true);
+    assert.equal(forcedRes.files.length, 3);
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "plugin.json"), "utf8"), '{"name":"synced-en"}\n');
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "rules", "AGENTS.md"), "utf8"), "# Synced Rules\n");
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "skills", "handoff", "SKILL.md"), "utf8"), "# Synced Skill\n");
+
+    assert.equal(parseLangArg([]), "en");
+    assert.equal(parseLangArg(["--lang", "zh"]), "zh");
+    assert.equal(parseLangArg(["--lang=zh"]), "zh");
+    const syncHelp = await runSubprocess(path.join(ROOT, "scripts", "sync-locales.mjs"), {
+      args: ["--help"],
+    });
+    assert.equal(syncHelp.code, 0);
+    assert.ok(syncHelp.stdout.includes("Sync static locale files"));
+
+    // 6) installPlugin migrates <targetDir>/config.json -> <geminiDir>/auto-handoff/config.json on standard global dir
+    const migGemini = path.join(tmpRoot, "mig-gemini");
+    const stdTarget = path.join(migGemini, "config", "plugins", "auto-handoff");
+    const userConfigPath = path.join(migGemini, "auto-handoff", "config.json");
+    fs.mkdirSync(stdTarget, { recursive: true });
+    writeJsonAtomic(path.join(stdTarget, "config.json"), {
+      language: "en",
+      mode: "continue",
+      thresholdMode: "budget_ratio",
+      softBudgetRatio: 0.87,
+      budgetRatio: 0.93,
+      fixedSoftThresholdTokens: 301176,
+      fixedThresholdTokens: 320000,
+      handoffOnCompacted: false,
+      seamlessMode: true,
+      autoArchivePrevious: false,
+    });
+
+    const migRes = installPlugin({
+      targetDir: stdTarget,
+      env: { ANTIGRAVITY_GEMINI_DIR: migGemini },
+      lang: "zh",
+    });
+    assert.equal(migRes.configPath, path.resolve(userConfigPath));
+    assert.ok(fs.existsSync(userConfigPath));
+    const migratedCfg = JSON.parse(fs.readFileSync(userConfigPath, "utf8"));
+    assert.equal(migratedCfg.language, "zh");
+    assert.equal(migratedCfg.softBudgetRatio, 0.87);
+    assert.equal(migratedCfg.budgetRatio, 0.93);
+    assert.equal(migratedCfg.fixedSoftThresholdTokens, 301176);
+    assert.equal(migratedCfg.fixedThresholdTokens, 320000);
+    assert.equal(migratedCfg.handoffOnCompacted, false);
+    assert.equal(migratedCfg.seamlessMode, true);
+    assert.equal(migratedCfg.autoArchivePrevious, false);
+    assert.equal(migratedCfg.subagentMode, "codex_relay");
+    assert.equal(migratedCfg.skipSubagents, false);
+
+    // Custom --target remains completely isolated from <geminiDir>/auto-handoff/config.json
+    const customTarget = path.join(tmpRoot, "custom-plugin-target");
+    installPlugin({
+      targetDir: customTarget,
+      env: { ANTIGRAVITY_GEMINI_DIR: migGemini },
+      lang: "en",
+    });
+    const customCfg = JSON.parse(fs.readFileSync(path.join(customTarget, "config.json"), "utf8"));
+    assert.equal(customCfg.language, "en");
+    const stillZhUserCfg = JSON.parse(fs.readFileSync(userConfigPath, "utf8"));
+    assert.equal(stillZhUserCfg.language, "zh");
+    assert.equal(stillZhUserCfg.softBudgetRatio, 0.87);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function testSubagentGuardCatalogAndCliWording() {
+  const tmpRoot = makeTempDir("ah-subagent-");
+  try {
+    // 1) buildSystemMessage remind_only omits side-panel button instruction in CLI mode (en & zh)
+    const baseReport = {
+      model: "Claude Opus 5.5 (Medium)",
+      model_id: "claude-opus-5-5-medium",
+      request_budget_tokens: 840000,
+      limit_tokens: 1000000,
+      used_tokens: 770000,
+      compacted: false,
+      app_dir: "antigravity",
+    };
+    const dummyResolved = {
+      softThreshold: 672000,
+      threshold: 756000,
+      hasSoftZone: true,
+      source: "budget_ratio",
+      language: "en",
+    };
+    const promptEn = getActivePromptInfo({ language: "en" });
+    const promptZh = getActivePromptInfo({ language: "zh" });
+
+    const cliRemindByFlagEn = buildSystemMessage({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      report: baseReport,
+      resolved: dummyResolved,
+      config: { ...DEFAULT_CONFIG, language: "en", mode: "remind_only" },
+      triggerReason: "threshold",
+      triggerLevel: "hard",
+      promptInfo: promptEn,
+      transcriptPath: "/tmp/transcript.jsonl",
+      handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+      isCli: true,
+    });
+    assert.ok(cliRemindByFlagEn.includes("/handoff"));
+    assert.equal(cliRemindByFlagEn.includes("side-panel"), false);
+
+    const cliRemindByAppDirEn = buildSystemMessage({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      report: { ...baseReport, app_dir: "antigravity-cli" },
+      resolved: dummyResolved,
+      config: { ...DEFAULT_CONFIG, language: "en", mode: "remind_only" },
+      triggerReason: "threshold",
+      triggerLevel: "hard",
+      promptInfo: promptEn,
+      transcriptPath: "/tmp/transcript.jsonl",
+      handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+    });
+    assert.ok(cliRemindByAppDirEn.includes("/handoff"));
+    assert.equal(cliRemindByAppDirEn.includes("side-panel"), false);
+
+    const cliRemindZh = buildSystemMessage({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      report: { ...baseReport, app_dir: "antigravity-cli" },
+      resolved: { ...dummyResolved, language: "zh" },
+      config: { ...DEFAULT_CONFIG, language: "zh", mode: "remind_only" },
+      triggerReason: "soft_threshold",
+      triggerLevel: "soft",
+      promptInfo: promptZh,
+      transcriptPath: "/tmp/transcript.jsonl",
+      handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+    });
+    assert.ok(cliRemindZh.includes("/handoff"));
+    assert.equal(cliRemindZh.includes("侧边栏"), false);
+
+    const guiRemindEn = buildSystemMessage({
+      conversationId: "11111111-1111-1111-1111-111111111111",
+      report: baseReport,
+      resolved: dummyResolved,
+      config: { ...DEFAULT_CONFIG, language: "en", mode: "remind_only" },
+      triggerReason: "threshold",
+      triggerLevel: "hard",
+      promptInfo: promptEn,
+      transcriptPath: "/tmp/transcript.jsonl",
+      handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+      isCli: false,
+    });
+    assert.ok(guiRemindEn.includes("side-panel"));
+
+    // 2) generateContextReport auto-loads findExistingModelCatalogPath() when modelCatalogPath is omitted
+    const catGemini = path.join(tmpRoot, "cat-gemini");
+    const catConvId = "abababab-1111-2222-3333-444444444444";
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: catGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
+      },
+      async () => {
+        const catalogPath = getModelCatalogPath();
+        writeJsonAtomic(catalogPath, {
+          "custom-catalog-slug": {
+            maxTokens: 555000,
+            displayName: "Custom Catalog Model",
+          },
+        });
+        assert.equal(findExistingModelCatalogPath(), catalogPath);
+
+        const logsDir = path.join(catGemini, "antigravity", "brain", catConvId, ".system_generated", "logs");
+        fs.mkdirSync(logsDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(logsDir, "transcript.jsonl"),
+          [
+            JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "Catalog check ".repeat(10) }),
+            JSON.stringify({
+              step_index: 1,
+              type: "PLANNER_RESPONSE",
+              model: "custom-catalog-slug",
+              output_tokens: 1200,
+              content: "Done",
+            }),
+          ].join("\n") + "\n",
+          "utf8"
+        );
+
+        const autoCatReport = await generateContextReport({ conversationId: catConvId });
+        assert.equal(autoCatReport.error, undefined);
+        assert.equal(autoCatReport.limit_tokens, 555000);
+        assert.equal(autoCatReport.model, "Custom Catalog Model");
+      }
+    );
+
+    // 3) Synthetic SQLite DB subagent detection & hooks/check-threshold.js integration (Node 20 safe)
+    const sqlite = await import("node:sqlite").catch(() => null);
+    if (sqlite && typeof sqlite.DatabaseSync === "function") {
+      const { DatabaseSync } = sqlite;
+      const subGemini = path.join(tmpRoot, "sub-gemini");
+      const convDir = path.join(subGemini, "antigravity", "conversations");
+      fs.mkdirSync(convDir, { recursive: true });
+
+      const buildDb = (convId, metaBlob) => {
+        const dbFile = path.join(convDir, `${convId}.db`);
+        const db = new DatabaseSync(dbFile);
+        db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)");
+        db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+        db.exec("CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)");
+
+        const chatItem = Buffer.concat([pbStr(1, "0: USER_INPUT"), pbInt(3, 5000)]);
+        const grp7 = Buffer.concat([pbInt(2, 7), pbInt(4, 5000), pbBytes(5, chatItem)]);
+        const genBlob = pbBytes(1, pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))));
+        db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genBlob);
+        db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+          0, 14, 3, Buffer.alloc(0), Buffer.alloc(0)
+        );
+        if (metaBlob) {
+          db.prepare("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(metaBlob);
+        }
+        db.close();
+        return dbFile;
+      };
+
+      const rootId = "10000000-1111-2222-3333-444444444444";
+      const parentId = "20000000-1111-2222-3333-444444444444";
+
+      const subCases = [
+        { id: "30000001-1111-2222-3333-444444444444", blob: pbStr(4, "subagent-flag") },
+        { id: "30000002-1111-2222-3333-444444444444", blob: pbStr(5, parentId), expectParent: parentId },
+        { id: "30000003-1111-2222-3333-444444444444", blob: pbStr(6, rootId), expectRoot: rootId },
+        { id: "30000004-1111-2222-3333-444444444444", blob: pbStr(8, "subagent-role") },
+        { id: "30000005-1111-2222-3333-444444444444", blob: pbInt(17, 2), expectDepth: 2 },
+      ];
+
+      await withEnv(
+        {
+          ANTIGRAVITY_GEMINI_DIR: subGemini,
+          AUTO_HANDOFF_DATA_DIR: undefined,
+        },
+        async () => {
+          for (const sc of subCases) {
+            const dbPath = buildDb(sc.id, sc.blob);
+            const meta = await inspectConversationMeta(dbPath, sc.id);
+            assert.equal(meta.available, true);
+            assert.equal(meta.isSubagent, true);
+            if (sc.expectParent) assert.equal(meta.parentConversationId, sc.expectParent);
+            if (sc.expectRoot) assert.equal(meta.rootConversationId, sc.expectRoot);
+            if (sc.expectDepth) assert.equal(meta.subagentDepth, sc.expectDepth);
+
+            const viaId = await inspectConversationSubagent(sc.id);
+            assert.equal(viaId.isSubagent, true);
+            const rep = await generateContextReport({ conversationId: sc.id });
+            assert.equal(rep.is_subagent, true);
+          }
+
+          // Main session (root === convId, depth === 0)
+          const mainDb = buildDb(rootId, Buffer.concat([pbStr(6, rootId), pbInt(17, 0)]));
+          const mainMeta = await inspectConversationMeta(mainDb, rootId);
+          assert.equal(mainMeta.available, true);
+          assert.equal(mainMeta.isSubagent, false);
+          assert.equal(mainMeta.rootConversationId, rootId);
+          assert.equal((await inspectConversationSubagent(rootId)).isSubagent, false);
+          assert.equal((await generateContextReport({ conversationId: rootId })).is_subagent, false);
+
+          const subId = subCases[1].id;
+          const hookScript = path.join(ROOT, "hooks", "check-threshold.js");
+
+          // Unit checks for resolveEffectiveSubagentMode & buildSubagentRelayMessage
+          assert.equal(resolveEffectiveSubagentMode({}, {}), "codex_relay");
+          assert.equal(
+            resolveEffectiveSubagentMode({ subagentMode: "codex_relay" }, { AUTO_HANDOFF_SUBAGENT_MODE: "skip" }),
+            "skip"
+          );
+          assert.equal(
+            resolveEffectiveSubagentMode({ subagentMode: "codex_relay" }, { AUTO_HANDOFF_ALLOW_SUBAGENTS: "1" }),
+            "standard"
+          );
+          const relayMsgEn = buildSubagentRelayMessage({
+            conversationId: subId,
+            parentConversationId: rootId,
+            report: { model: "Claude Opus", used_tokens: 150000, request_budget_tokens: 200000, limit_tokens: 250000 },
+            resolved: { threshold: 140000, softThreshold: 120000, hasSoftZone: true, source: "request_budget_tokens" },
+            config: { language: "en", mode: "continue" },
+            triggerReason: "threshold",
+            triggerLevel: "hard",
+            transcriptPath: "/tmp/transcript.jsonl",
+            relayScriptPath: path.join(ROOT, "scripts", "subagent-relay.mjs"),
+          });
+          assert.ok(relayMsgEn.includes("[AUTO_HANDOFF_SUBAGENT_RELAY]"));
+          assert.ok(relayMsgEn.includes("[SUBAGENT_RELAY_REQUIRED]"));
+          assert.ok(relayMsgEn.includes(`AUTO_HANDOFF_SUBAGENT_RELAY prev=${subId} owner=${rootId}`));
+          assert.equal(/[\u4e00-\u9fff]/.test(relayMsgEn), false);
+
+          const relaySoftZh = buildSubagentRelayMessage({
+            conversationId: subId,
+            parentConversationId: rootId,
+            report: { model: "Gemini 4", used_tokens: 125000, request_budget_tokens: 200000, limit_tokens: 1048576 },
+            resolved: { threshold: 140000, softThreshold: 120000, hasSoftZone: true, source: "request_budget_tokens" },
+            config: { language: "zh", mode: "continue" },
+            triggerReason: "soft_threshold",
+            triggerLevel: "soft",
+            transcriptPath: "/tmp/transcript.jsonl",
+            relayScriptPath: path.join(ROOT, "scripts", "subagent-relay.mjs"),
+          });
+          assert.ok(relaySoftZh.includes("[AUTO_HANDOFF_SUBAGENT_ADVISORY]"));
+          assert.ok(relaySoftZh.includes("[SUBAGENT_RELAY_REQUIRED]"));
+
+          // Default subagentMode: "codex_relay" triggers Codex relay on PreInvocation (not CreateConversation)
+          const relayRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: subId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+            },
+          });
+          assert.equal(relayRes.code, 0);
+          const relayOut = JSON.parse(relayRes.stdout);
+          assert.equal(relayOut.injectSteps.length, 1);
+          const relayInjected = relayOut.injectSteps[0].systemMessage.systemMessage;
+          assert.ok(relayInjected.includes("[AUTO_HANDOFF_SUBAGENT_RELAY]"));
+          assert.ok(relayInjected.includes("[SUBAGENT_RELAY_REQUIRED]"));
+          assert.ok(relayInjected.includes(`prev=${subId} owner=${parentId}`));
+          assert.ok(relayInjected.includes("subagent-relay.mjs"));
+          assert.equal(
+            relayInjected.includes("scripts/handoff.mjs") ||
+              relayInjected.includes("scripts\\handoff.mjs"),
+            false
+          );
+          const relayStateSaved = readJsonSafe(getStatePath(), {});
+          assert.equal(relayStateSaved[subId]?.kind, "subagent");
+          assert.equal(relayStateSaved[subId]?.ownerConversationId, parentId);
+          fs.unlinkSync(getStatePath());
+
+          // Stop hook under codex_relay returns {} (never forces a finished subagent to loop)
+          const relayStopRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({
+              hookEventName: "Stop",
+              terminationReason: "NO_TOOL_CALL",
+              conversationId: subId,
+            }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+            },
+          });
+          assert.equal(relayStopRes.code, 0);
+          assert.deepEqual(JSON.parse(relayStopRes.stdout), {});
+
+          // subagentMode: "skip" (or AUTO_HANDOFF_SUBAGENT_MODE=skip) returns {} on subagent DB
+          const skipEnvRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: subId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+              AUTO_HANDOFF_SUBAGENT_MODE: "skip",
+            },
+          });
+          assert.equal(skipEnvRes.code, 0);
+          assert.deepEqual(JSON.parse(skipEnvRes.stdout), {});
+
+          writeConfig({ subagentMode: "skip" });
+          const skipCfgRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: subId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+            },
+          });
+          assert.equal(skipCfgRes.code, 0);
+          assert.deepEqual(JSON.parse(skipCfgRes.stdout), {});
+
+          // AUTO_HANDOFF_ALLOW_SUBAGENTS=1 switches to standard triggering on subagent DB
+          const allowEnvRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: subId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+              AUTO_HANDOFF_ALLOW_SUBAGENTS: "1",
+              AUTO_HANDOFF_DRY_RUN: "1",
+            },
+          });
+          assert.equal(allowEnvRes.code, 0);
+          const allowEnvMsg = JSON.parse(allowEnvRes.stdout).injectSteps[0].systemMessage.systemMessage;
+          assert.ok(allowEnvMsg.includes("[AUTO_HANDOFF_TRIGGERED]"));
+
+          // config subagentMode: "standard" also allows standard triggering on subagent DB
+          writeConfig({ subagentMode: "standard" });
+          const allowCfgRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: subId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+              AUTO_HANDOFF_DRY_RUN: "1",
+            },
+          });
+          assert.equal(allowCfgRes.code, 0);
+          assert.ok(
+            JSON.parse(allowCfgRes.stdout).injectSteps[0].systemMessage.systemMessage.includes(
+              "[AUTO_HANDOFF_TRIGGERED]"
+            )
+          );
+          writeConfig({ subagentMode: "codex_relay" });
+
+          // AUTO_HANDOFF_DISABLE=1 returns {} and writes no state
+          const statePath = getStatePath();
+          if (fs.existsSync(statePath)) fs.unlinkSync(statePath);
+          const disabledRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: rootId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+              AUTO_HANDOFF_DISABLE: "1",
+            },
+          });
+          assert.equal(disabledRes.code, 0);
+          assert.deepEqual(JSON.parse(disabledRes.stdout), {});
+          assert.equal(fs.existsSync(statePath), false);
+
+          // Main DB triggers and persists <stateDir>/state.json cleanly via lock
+          const mainRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: rootId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              AUTO_HANDOFF_THRESHOLD: "1000",
+            },
+          });
+          assert.equal(mainRes.code, 0);
+          assert.equal(JSON.parse(mainRes.stdout).injectSteps.length, 1);
+          assert.equal(fs.existsSync(statePath), true);
+          assert.equal(fs.existsSync(`${statePath}.lock`), false);
+          const savedState = readJsonSafe(statePath, {});
+          assert.equal(savedState[rootId]?.lastTokens, 5000);
+        }
+      );
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function testGuardTranscriptExpanded() {
+  const logsCwd = "/home/user/.gemini/antigravity/brain/11111111-1111-1111-1111-111111111111/.system_generated/logs";
+  const unrelatedCwd = "/home/user/workspace/my-project";
+
+  for (const rel of ["transcript.jsonl", "./transcript.jsonl", "transcript_full.jsonl"]) {
+    assert.equal(
+      inspectToolCall({
+        cwd: logsCwd,
+        toolCall: { name: "read_file", args: { Path: rel } },
+      }).decision,
+      "deny",
+      `Expected deny inside logs cwd for ${rel}`
+    );
+    assert.equal(
+      inspectToolCall({
+        cwd: unrelatedCwd,
+        toolCall: { name: "read_file", args: { Path: rel } },
+      }).decision,
+      "allow",
+      `Expected allow outside logs cwd for ${rel}`
+    );
+  }
+
+  for (const cmd of [
+    "[io.file]::ReadAllText('transcript.jsonl')",
+    '[System.IO.File]::ReadAllLines("transcript_full.jsonl")',
+    "findstr secret transcript.jsonl",
+    "cp transcript.jsonl /tmp/x",
+    "Copy-Item transcript.jsonl x",
+  ]) {
+    assert.equal(
+      inspectToolCall({
+        toolCall: { name: "run_command", args: { CommandLine: cmd } },
+      }).decision,
+      "deny",
+      `Expected deny for command: ${cmd}`
+    );
+  }
+}
+
+async function testHistoryIndexV2AndSeamlessLineage() {
+  const tmpRoot = makeTempDir("ah-v21-idx-");
+  const fakeGemini = path.join(tmpRoot, "gemini");
+  try {
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+      async () => {
+        // 1) Seamless parent link extraction from <!-- AUTO_HANDOFF_SEAMLESS prev=<uuid> without chains.json
+        const seamlessParent = "aaaa1111-2222-3333-4444-555555555555";
+        const seamlessChild = "bbbb1111-2222-3333-4444-555555555555";
+        const childLogs = path.join(fakeGemini, "antigravity", "brain", seamlessChild, ".system_generated", "logs");
+        fs.mkdirSync(childLogs, { recursive: true });
+        fs.writeFileSync(
+          path.join(childLogs, "transcript.jsonl"),
+          JSON.stringify({
+            step_index: 0,
+            type: "USER_INPUT",
+            source: "USER_EXPLICIT",
+            content: `<!-- AUTO_HANDOFF_SEAMLESS prev=${seamlessParent} transcript=/tmp/t.jsonl summary=/tmp/s.md -->\n[SEAMLESS_CONTINUATION_DIRECTIVES]`,
+          }) + "\n",
+          "utf8"
+        );
+        const seamlessChain = getChainForConversation(seamlessChild);
+        assert.equal(seamlessChain.chainLength, 2);
+        assert.equal(seamlessChain.chain[0].conversationId, seamlessParent);
+        assert.equal(seamlessChain.chain[1].conversationId, seamlessChild);
+        assert.equal(seamlessChain.chain[1].parentConversationId, seamlessParent);
+
+        // 2) SQLite Schema v2 incremental indexing, orphan GC, 2-char CJK search & chat_only SQL pushdown (Node 20 safe)
+        const sqlite = await import("node:sqlite").catch(() => null);
+        if (sqlite && typeof sqlite.DatabaseSync === "function") {
+          const { DatabaseSync } = sqlite;
+          const dbPath = getHistoryIndexPath();
+          const gen0Id = "cccc1111-2222-3333-4444-555555555555";
+          const gen1Id = "dddd1111-2222-3333-4444-555555555555";
+
+          const gen0Tr = path.join(fakeGemini, "antigravity", "brain", gen0Id, ".system_generated", "logs", "transcript.jsonl");
+          const gen1Tr = path.join(fakeGemini, "antigravity", "brain", gen1Id, ".system_generated", "logs", "transcript.jsonl");
+          fs.mkdirSync(path.dirname(gen0Tr), { recursive: true });
+          fs.mkdirSync(path.dirname(gen1Tr), { recursive: true });
+
+          // Write >= 512 bytes for gen0 transcript so head_sig covers stable prefix
+          const initialLines = [];
+          for (let i = 0; i < 8; i++) {
+            initialLines.push(
+              JSON.stringify({
+                step_index: i,
+                type: i === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+                created_at: `2026-11-27T01:00:0${i}Z`,
+                content:
+                  i === 2
+                    ? "旧对话配置与模板初始化记录 " + "p".repeat(80)
+                    : i === 0
+                      ? "OLD_HEAD_UNIQUE_ZERO payload " + "a".repeat(80)
+                      : `Initial line ${i} payload ` + "a".repeat(80),
+              })
+            );
+          }
+          fs.writeFileSync(gen0Tr, initialLines.join("\n") + "\n", "utf8");
+          assert.ok(fs.statSync(gen0Tr).size >= 512);
+
+          const node0 = {
+            conversationId: gen0Id,
+            url: `conversation://${gen0Id}`,
+            title: "Gen 0",
+            generation: 0,
+            transcriptPath: gen0Tr,
+            transcriptExists: true,
+          };
+
+          const firstSync = await syncIndexForNodes([node0], { dbPath });
+          assert.equal(firstSync.ok, true);
+          assert.equal(firstSync.updatedSources, 1);
+          assert.equal(firstSync.incrementalUpdates, 0);
+
+          const dbCheck = new DatabaseSync(dbPath, { readOnly: true });
+          assert.equal(Number(dbCheck.prepare("PRAGMA user_version").get().user_version), 2);
+          dbCheck.close();
+
+          // Unchanged file skips indexing
+          const secondSync = await syncIndexForNodes([node0], { dbPath });
+          assert.equal(secondSync.updatedSources, 0);
+          assert.equal(secondSync.incrementalUpdates, 0);
+
+          // Tail append triggers incrementalUpdates === 1
+          fs.appendFileSync(
+            gen0Tr,
+            JSON.stringify({
+              step_index: 8,
+              type: "USER_INPUT",
+              created_at: "2026-11-27T01:01:00Z",
+              content: "TAIL_INCREMENTAL_TOKEN appended cleanly",
+            }) + "\n",
+            "utf8"
+          );
+          const incSync = await syncIndexForNodes([node0], { dbPath });
+          assert.equal(incSync.updatedSources, 1);
+          assert.equal(incSync.incrementalUpdates, 1);
+
+          const tailSearch = await searchIndexedNodes({
+            nodes: [node0],
+            query: "TAIL_INCREMENTAL_TOKEN",
+            dbPath,
+          });
+          assert.equal(tailSearch.engine, "sqlite-fts5");
+          assert.equal(tailSearch.totalMatches, 1);
+          assert.equal(tailSearch.matches[0].line, 9);
+
+          // Modify head (<512B) -> triggers full re-index instead of incremental
+          const rewrittenHead = fs
+            .readFileSync(gen0Tr, "utf8")
+            .replace("OLD_HEAD_UNIQUE_ZERO payload", "REWRITTEN_HEAD_TOKEN payload");
+          fs.writeFileSync(gen0Tr, rewrittenHead, "utf8");
+          const futureMtime = new Date(Date.now() + 2000);
+          fs.utimesSync(gen0Tr, futureMtime, futureMtime);
+          const headSync = await syncIndexForNodes([node0], { dbPath });
+          assert.equal(headSync.updatedSources, 1);
+          assert.equal(headSync.incrementalUpdates, 0);
+
+          const oldHeadSearch = await searchIndexedNodes({
+            nodes: [node0],
+            query: "OLD_HEAD_UNIQUE_ZERO",
+            dbPath,
+          });
+          assert.equal(oldHeadSearch.totalMatches, 0);
+          const newHeadSearch = await searchIndexedNodes({
+            nodes: [node0],
+            query: "REWRITTEN_HEAD_TOKEN",
+            dbPath,
+          });
+          assert.equal(newHeadSearch.totalMatches, 1);
+
+          // Orphan GC removes rows when indexed file is deleted from disk
+          const gen1Digest = getDigestPath(gen1Id);
+          fs.mkdirSync(path.dirname(gen1Digest), { recursive: true });
+          fs.writeFileSync(gen1Digest, "# Episode Digest\n## Sync\n配置 规范与 模板 验证\n", "utf8");
+          fs.writeFileSync(
+            gen1Tr,
+            JSON.stringify({
+              step_index: 0,
+              type: "USER_INPUT",
+              content: "这里检查 配置 和 模板 的最新状态",
+            }) + "\n",
+            "utf8"
+          );
+          const node1 = {
+            conversationId: gen1Id,
+            url: `conversation://${gen1Id}`,
+            title: "Gen 1",
+            generation: 1,
+            transcriptPath: gen1Tr,
+            digestPath: gen1Digest,
+            transcriptExists: true,
+            digestExists: true,
+          };
+          await syncIndexForNodes([node0, node1], { dbPath });
+
+          // 2-char Chinese multi-term query ("配置 模板") prioritizes digest & newest generation
+          const cjk2Search = await searchIndexedNodes({
+            nodes: [node0, node1],
+            query: "配置 模板",
+            dbPath,
+          });
+          assert.equal(cjk2Search.engine, "sqlite-fts5");
+          assert.ok(cjk2Search.totalMatches >= 3);
+          assert.equal(cjk2Search.matches[0].docKind, "digest");
+          assert.equal(cjk2Search.matches[0].conversationId, gen1Id);
+          assert.equal(cjk2Search.matches[1].conversationId, gen1Id);
+
+          // Delete gen1Tr on disk and sync -> orphan GC deletes gen1:transcript rows
+          fs.unlinkSync(gen1Tr);
+          await syncIndexForNodes([node0], { dbPath });
+          const dbAfterGc = new DatabaseSync(dbPath, { readOnly: true });
+          const remSrc = dbAfterGc
+            .prepare("SELECT COUNT(*) AS cnt FROM indexed_sources WHERE source_key = ?")
+            .get(`${gen1Id}:transcript`).cnt;
+          const remDocs = dbAfterGc
+            .prepare("SELECT COUNT(*) AS cnt FROM docs WHERE source_key = ?")
+            .get(`${gen1Id}:transcript`).cnt;
+          dbAfterGc.close();
+          assert.equal(remSrc, 0);
+          assert.equal(remDocs, 0);
+
+          // types: "chat_only" SQL pushdown still finds line 1 USER_INPUT behind > 650 tool lines
+          const pushConvId = "eeee1111-2222-3333-4444-555555555555";
+          const pushTr = path.join(fakeGemini, "antigravity", "brain", pushConvId, ".system_generated", "logs", "transcript.jsonl");
+          fs.mkdirSync(path.dirname(pushTr), { recursive: true });
+          const pushLines = [
+            JSON.stringify({
+              step_index: 0,
+              type: "USER_INPUT",
+              content: "PUSHDOWN_NEEDLE user question",
+            }),
+          ];
+          for (let i = 1; i <= 660; i++) {
+            pushLines.push(
+              JSON.stringify({
+                step_index: i,
+                type: "RUN_COMMAND",
+                content: `PUSHDOWN_NEEDLE TOOL_ONLY_MARKER step ${i}`,
+              })
+            );
+          }
+          fs.writeFileSync(pushTr, pushLines.join("\n") + "\n", "utf8");
+          const pushNode = {
+            conversationId: pushConvId,
+            url: `conversation://${pushConvId}`,
+            title: "Pushdown",
+            generation: 0,
+            transcriptPath: pushTr,
+            transcriptExists: true,
+          };
+          const chatPushRes = await searchIndexedNodes({
+            nodes: [pushNode],
+            query: "PUSHDOWN_NEEDLE",
+            scope: "transcript",
+            types: "chat_only",
+            dbPath,
+          });
+          assert.equal(chatPushRes.engine, "sqlite-fts5");
+          assert.equal(chatPushRes.totalMatches, 1);
+          assert.equal(chatPushRes.matches[0].type, "USER_INPUT");
+          assert.equal(chatPushRes.matches[0].line, 1);
+
+          const toolSkipped = await searchIndexedNodes({
+            nodes: [pushNode],
+            query: "TOOL_ONLY_MARKER",
+            scope: "transcript",
+            types: "chat_only",
+            dbPath,
+          });
+          assert.equal(toolSkipped.totalMatches, 0);
+        }
+      }
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function testHandoffEndToEndMockServer() {
+  const tmpRoot = makeTempDir("ah-handoff-e2e-");
+  const fakeGemini = path.join(tmpRoot, "gemini");
+  const oldIdA = "f0000001-1111-2222-3333-444444444444";
+  const newIdA = "f0000002-1111-2222-3333-444444444444";
+  const oldIdB = "f0000003-1111-2222-3333-444444444444";
+  const newIdB = "f0000004-1111-2222-3333-444444444444";
+
+  let scenario = "A";
+  const requests = [];
+
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      const body = raw ? JSON.parse(raw) : {};
+      requests.push({ url: req.url, csrf: req.headers["x-antigravity-csrf-token"], body });
+
+      if (req.url === "/product.v1.ConversationService/GetConversation") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            conversation: {
+              id: body.conversationId,
+              annotations: { title: scenario === "A" ? "E2E Task A" : "E2E Task B", tags: ["demo"] },
+              metadata: { projectId: "proj-e2e", environmentId: "env-e2e" },
+            },
+          })
+        );
+        return;
+      }
+
+      if (req.url === "/product.v1.ConversationService/CreateConversation") {
+        if (scenario === "B" && body.model) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "unsupported model in scenario B" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            conversation: { id: scenario === "A" ? newIdA : newIdB },
+          })
+        );
+        return;
+      }
+
+      if (req.url === "/product.v1.ConversationService/UpdateConversation") {
+        if (scenario === "B") {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "archive server failure" }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({}));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end("Not found");
+    });
+  });
+
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const lsAddr = `http://127.0.0.1:${port}`;
+
+    const seedSession = (convId, modelId) => {
+      const brainDir = path.join(fakeGemini, "antigravity", "brain", convId);
+      const logsDir = path.join(brainDir, ".system_generated", "logs");
+      const scratchDir = path.join(brainDir, "scratch");
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.mkdirSync(scratchDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(logsDir, "transcript.jsonl"),
+        [
+          JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "Build feature E2E" }),
+          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", model: modelId, output_tokens: 900, content: "Implemented step 1" }),
+        ].join("\n") + "\n",
+        "utf8"
+      );
+      const summaryFile = path.join(scratchDir, "handoff_summary.md");
+      fs.writeFileSync(
+        summaryFile,
+        [
+          "# Handoff Summary",
+          "Continue step 2 cleanly.",
+          "",
+          "<!-- EPISODE_DIGEST -->",
+          "## Episode Notes",
+          "- Verified mock RPC flow.",
+        ].join("\n"),
+        "utf8"
+      );
+      return summaryFile;
+    };
+
+    // Scenario A: model inheritance succeeds + --archive-previous succeeds
+    const summaryA = seedSession(oldIdA, "claude-opus-5-5-medium");
+    const runA = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: [
+        "--conversation-id",
+        oldIdA,
+        "--summary-file",
+        summaryA,
+        "--lang",
+        "en",
+        "--archive-previous",
+      ],
+      env: {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        ANTIGRAVITY_LS_ADDRESS: lsAddr,
+        ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
+      },
+    });
+    assert.equal(runA.code, 0, runA.stderr);
+    const outA = JSON.parse(runA.stdout);
+    assert.equal(outA.ok, true);
+    assert.equal(outA.oldConversationId, oldIdA);
+    assert.equal(outA.newConversationId, newIdA);
+    assert.equal(outA.newTitle, "E2E Task A (Part 2)");
+    assert.equal(outA.modelInherited, true);
+    assert.equal(outA.model, "claude-opus-5-5-medium");
+    assert.equal(outA.modelFallbackError, null);
+    assert.equal(outA.previousArchived, true);
+    assert.equal(outA.archiveError, null);
+    assert.equal(outA.hasModelDigest, true);
+
+    await withEnv(
+      { ANTIGRAVITY_GEMINI_DIR: fakeGemini, AUTO_HANDOFF_DATA_DIR: undefined },
+      async () => {
+        const chains = readJsonSafe(getChainsPath(), {});
+        assert.ok(chains.nodes[oldIdA]);
+        assert.ok(chains.nodes[newIdA]);
+        assert.equal(chains.nodes[newIdA].parentId, oldIdA);
+
+        const state = readJsonSafe(getStatePath(), {});
+        assert.equal(state[oldIdA]?.nextConversationId, newIdA);
+        assert.equal(state[newIdA]?.parentConversationId, oldIdA);
+
+        const digestPath = getDigestPath(oldIdA);
+        assert.equal(fs.existsSync(digestPath), true);
+        assert.ok(fs.readFileSync(digestPath, "utf8").includes("Verified mock RPC flow."));
+        assert.equal(fs.readFileSync(summaryA, "utf8").includes("EPISODE_DIGEST"), false);
+
+        const sqlite = await import("node:sqlite").catch(() => null);
+        if (sqlite && typeof sqlite.DatabaseSync === "function") {
+          assert.equal(fs.existsSync(getHistoryIndexPath()), true);
+        }
+      }
+    );
+
+    // Scenario B: CreateConversation fails with model -> retries without model; UpdateConversation fails -> archiveError recorded
+    scenario = "B";
+    requests.length = 0;
+    const summaryB = seedSession(oldIdB, "claude-opus-5-5-medium");
+    const runB = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: [
+        "--conversation-id",
+        oldIdB,
+        "--summary-file",
+        summaryB,
+        "--lang",
+        "en",
+        "--archive-previous",
+      ],
+      env: {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        ANTIGRAVITY_LS_ADDRESS: lsAddr,
+        ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
+      },
+    });
+    assert.equal(runB.code, 0, runB.stderr);
+    const outB = JSON.parse(runB.stdout);
+    assert.equal(outB.ok, true);
+    assert.equal(outB.newConversationId, newIdB);
+    assert.equal(outB.modelInherited, false);
+    assert.equal(outB.model, "default");
+    assert.ok(typeof outB.modelFallbackError === "string" && outB.modelFallbackError.includes("400"));
+    assert.equal(outB.previousArchived, false);
+    assert.ok(typeof outB.archiveError === "string" && outB.archiveError.includes("500"));
+
+    const createCalls = requests.filter((r) => r.url.endsWith("/CreateConversation"));
+    assert.equal(createCalls.length, 2);
+    assert.equal(createCalls[0].body.model, "claude-opus-5-5-medium");
+    assert.equal(createCalls[1].body.model, undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function testSidecarHandlers() {
+  // 1) validateLocalRequest security & content-type checks
+  assert.deepEqual(validateLocalRequest({}), { ok: true });
+  assert.deepEqual(
+    validateLocalRequest({
+      headers: { host: "127.0.0.1:4321", origin: "http://127.0.0.1:4321" },
+    }),
+    { ok: true }
+  );
+  assert.deepEqual(
+    validateLocalRequest({
+      headers: { host: "[::1]:4321", origin: "vscode-webview://panel-abc" },
+    }),
+    { ok: true }
+  );
+  assert.equal(
+    validateLocalRequest({
+      headers: { host: "127.0.0.1:4321", origin: "https://evil.example" },
+    }).status,
+    403
+  );
+  assert.equal(
+    validateLocalRequest({
+      headers: { host: "evil.example:4321", origin: "http://127.0.0.1:4321" },
+    }).status,
+    403
+  );
+  assert.equal(
+    validateLocalRequest(
+      { headers: { host: "localhost:4321", "content-type": "text/plain" } },
+      { requireJson: true }
+    ).status,
+    415
+  );
+
+  // 2) Full handlers route integration against isolated temp state
+  const tmpRoot = makeTempDir("ah-sidecar-");
+  const fakeGemini = path.join(tmpRoot, "gemini");
+  const fakePluginRoot = path.join(tmpRoot, "plugin-root");
+  fs.mkdirSync(fakePluginRoot, { recursive: true });
+  const convA = "a1a1a1a1-1111-2222-3333-444444444444";
+  const convB = "b2b2b2b2-1111-2222-3333-444444444444";
+
+  try {
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+      async () => {
+        const logsA = path.join(fakeGemini, "antigravity", "brain", convA, ".system_generated", "logs");
+        const logsB = path.join(fakeGemini, "antigravity", "brain", convB, ".system_generated", "logs");
+        fs.mkdirSync(logsA, { recursive: true });
+        fs.mkdirSync(logsB, { recursive: true });
+        fs.writeFileSync(
+          path.join(logsA, "transcript.jsonl"),
+          [
+            JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "Sidecar SIDECAR_ALPHA_TOKEN query" }),
+            JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", model: "claude-opus-5-5-medium", output_tokens: 500, content: "Handled cleanly" }),
+          ].join("\n") + "\n",
+          "utf8"
+        );
+        fs.writeFileSync(
+          path.join(logsB, "transcript.jsonl"),
+          JSON.stringify({
+            step_index: 0,
+            type: "USER_INPUT",
+            content: `Continuation from conversation://${convA}`,
+          }) + "\n",
+          "utf8"
+        );
+        recordHandoffLink({
+          oldId: convA,
+          newId: convB,
+          origTitle: "Sidecar Demo",
+          newTitle: "Sidecar Demo (Part 2)",
+        });
+
+        const handlers = createSidecarHandlers({ pluginRoot: fakePluginRoot });
+        const getReq = { headers: { host: "127.0.0.1:4321", origin: "http://127.0.0.1:4321" } };
+        const postReq = {
+          headers: {
+            host: "127.0.0.1:4321",
+            origin: "http://127.0.0.1:4321",
+            "content-type": "application/json",
+          },
+        };
+
+        const homeRes = await handlers.home(getReq);
+        assert.equal(homeRes.status, 200);
+        assert.ok(homeRes.contentType.includes("text/html"));
+        assert.ok(homeRes.body.includes("window.__AUTO_HANDOFF_I18N__"));
+        assert.ok(homeRes.body.includes('id="cfg-subagent-mode"'));
+
+        const badOriginHome = await handlers.home({
+          headers: { host: "127.0.0.1:4321", origin: "https://evil.example" },
+        });
+        assert.equal(badOriginHome.status, 403);
+
+        const i18nRes = await handlers.i18n({ lang: "zh" }, getReq);
+        assert.equal(i18nRes.status, 200);
+        const i18nData = JSON.parse(i18nRes.body);
+        assert.equal(i18nData.language, "zh");
+        assert.ok(i18nData.dict["tabs.monitor"]);
+
+        const cfgRes = await handlers.getConfig({}, getReq);
+        assert.equal(cfgRes.status, 200);
+        const initCfg = JSON.parse(cfgRes.body);
+        assert.equal(initCfg.subagentMode, "codex_relay");
+        assert.equal(initCfg.skipSubagents, false);
+
+        const badPostCfg = await handlers.postConfig(
+          { language: "zh" },
+          { headers: { host: "127.0.0.1:4321", "content-type": "text/plain" } }
+        );
+        assert.equal(badPostCfg.status, 415);
+
+        const postCfgRes = await handlers.postConfig(
+          { language: "zh", subagentMode: "skip", softBudgetRatio: 0.75 },
+          postReq
+        );
+        assert.equal(postCfgRes.status, 200);
+        const updatedCfg = JSON.parse(postCfgRes.body);
+        assert.equal(updatedCfg.language, "zh");
+        assert.equal(updatedCfg.subagentMode, "skip");
+        assert.equal(updatedCfg.skipSubagents, true);
+        assert.equal(updatedCfg.softBudgetRatio, 0.75);
+
+        const resetRelayRes = await handlers.postConfig(
+          { subagentMode: "codex_relay" },
+          postReq
+        );
+        assert.equal(resetRelayRes.status, 200);
+        assert.equal(JSON.parse(resetRelayRes.body).subagentMode, "codex_relay");
+        assert.equal(JSON.parse(resetRelayRes.body).skipSubagents, false);
+
+        const getPromptRes = await handlers.getPrompt({ conversationId: convB }, getReq);
+        assert.equal(getPromptRes.status, 200);
+        assert.equal(JSON.parse(getPromptRes.body).templates.length, 5);
+
+        const emptyPromptRes = await handlers.postPrompt({ content: "   " }, postReq);
+        assert.equal(emptyPromptRes.status, 400);
+
+        const savedPromptRes = await handlers.postPrompt(
+          {
+            name: "Sidecar Custom",
+            description: "Handler test",
+            content: "# Custom\n- Keep anchor",
+            setAsGlobal: true,
+            conversationId: convB,
+          },
+          postReq
+        );
+        assert.equal(savedPromptRes.status, 200);
+        const savedPromptData = JSON.parse(savedPromptRes.body);
+        assert.ok(savedPromptData.savedId);
+
+        const selRes = await handlers.selectPrompt(
+          { scope: "conversation", templateId: "coding-strict", conversationId: convB },
+          postReq
+        );
+        assert.equal(selRes.status, 200);
+        assert.equal(JSON.parse(selRes.body).id, "coding-strict");
+
+        const chainsRes = await handlers.chains({ conversationId: convB }, getReq);
+        assert.equal(chainsRes.status, 200);
+        const chainsData = JSON.parse(chainsRes.body);
+        assert.equal(chainsData.currentChain.chainLength, 2);
+        assert.equal(chainsData.allChains.totalChains, 1);
+
+        const emptySearchRes = await handlers.historySearch({ conversationId: convA, query: "" }, getReq);
+        assert.equal(emptySearchRes.status, 400);
+
+        const searchRes = await handlers.historySearch(
+          { conversationId: convB, scope: "chain", query: "SIDECAR_ALPHA_TOKEN" },
+          getReq
+        );
+        assert.equal(searchRes.status, 200);
+        assert.ok(JSON.parse(searchRes.body).totalMatches >= 1);
+
+        const timelineRes = await handlers.historyTimeline(
+          { conversationId: convB, scope: "chain", mode: "digests" },
+          getReq
+        );
+        assert.equal(timelineRes.status, 200);
+        assert.equal(JSON.parse(timelineRes.body).totalGenerations, 2);
+
+        const sliceRes = await handlers.historySlice(
+          { conversationId: convA, startLine: 1, endLine: 2, includeTools: "summary" },
+          getReq
+        );
+        assert.equal(sliceRes.status, 200);
+        assert.ok(JSON.parse(sliceRes.body).text.includes("SIDECAR_ALPHA_TOKEN"));
+      }
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+async function testSubagentRelaySequenceAndCli() {
+  const tmpRoot = makeTempDir("ah-subagent-relay-");
+  const fakeGemini = path.join(tmpRoot, "gemini");
+  const ownerId = "99000000-1111-2222-3333-444444444444";
+  const mainNextId = "99000001-1111-2222-3333-444444444444";
+  const sub1Id = "99000011-1111-2222-3333-444444444444";
+  const sub2Id = "99000012-1111-2222-3333-444444444444";
+  const sub3Id = "99000013-1111-2222-3333-444444444444";
+
+  try {
+    const relayScript = path.join(ROOT, "scripts", "subagent-relay.mjs");
+    const dryRes = await runSubprocess(relayScript, { args: ["--dry-run"] });
+    assert.equal(dryRes.code, 0, dryRes.stderr);
+    assert.equal(JSON.parse(dryRes.stdout).dryRun, true);
+
+    const helpRes = await runSubprocess(relayScript, { args: ["--help"] });
+    assert.equal(helpRes.code, 0, helpRes.stderr);
+    assert.ok(helpRes.stdout.includes("Antigravity Subagent Codex Relay Helper"));
+
+    const hdr = buildSubagentRelayHeader({
+      prevId: sub1Id,
+      ownerId,
+      summaryPath: "/tmp/sub-brief.md",
+    });
+    assert.ok(hdr.includes(`prev=${sub1Id}`));
+    assert.ok(hdr.includes(`owner=${ownerId}`));
+
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+      async () => {
+        const logs1 = path.join(fakeGemini, "antigravity", "brain", sub1Id, ".system_generated", "logs");
+        const logs2 = path.join(fakeGemini, "antigravity", "brain", sub2Id, ".system_generated", "logs");
+        const logs3 = path.join(fakeGemini, "antigravity", "brain", sub3Id, ".system_generated", "logs");
+        fs.mkdirSync(logs1, { recursive: true });
+        fs.mkdirSync(logs2, { recursive: true });
+        fs.mkdirSync(logs3, { recursive: true });
+
+        fs.writeFileSync(
+          path.join(logs1, "transcript.jsonl"),
+          [
+            JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "Audit subsystem SUBAGENT_RELAY_NEEDLE_ONE" }),
+            JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", model: "claude-opus-5-5-medium", output_tokens: 450, content: "Halfway audited" }),
+          ].join("\n") + "\n",
+          "utf8"
+        );
+        fs.writeFileSync(
+          path.join(logs2, "transcript.jsonl"),
+          JSON.stringify({
+            step_index: 0,
+            type: "USER_INPUT",
+            content: `${buildSubagentRelayHeader({ prevId: sub1Id, ownerId })}\nContinue task`,
+          }) + "\n",
+          "utf8"
+        );
+        fs.writeFileSync(
+          path.join(logs3, "transcript.jsonl"),
+          JSON.stringify({
+            step_index: 0,
+            type: "USER_INPUT",
+            content: `${buildSubagentRelayHeader({ prevId: sub2Id, ownerId })}\nFinish task`,
+          }) + "\n",
+          "utf8"
+        );
+
+        const summaryFile = path.join(tmpRoot, "sub1_brief.md");
+        fs.writeFileSync(
+          summaryFile,
+          "# Codex Working Memory\n- Checked module A\n\n<!-- EPISODE_DIGEST -->\nDetailed subagent trajectory note\n",
+          "utf8"
+        );
+
+        // Run CLI to checkpoint sub1 -> sub2
+        const cliRes = await runSubprocess(relayScript, {
+          args: [
+            "--conversation-id",
+            sub1Id,
+            "--owner-id",
+            ownerId,
+            "--next-id",
+            sub2Id,
+            "--role",
+            "Codebase Auditor",
+            "--summary-file",
+            summaryFile,
+            "--lang",
+            "en",
+          ],
+          env: {
+            ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+            AUTO_HANDOFF_DATA_DIR: undefined,
+          },
+        });
+        assert.equal(cliRes.code, 0, cliRes.stderr);
+        const out = JSON.parse(cliRes.stdout);
+        assert.equal(out.ok, true);
+        assert.equal(out.kind, "subagent");
+        assert.equal(out.ownerConversationId, ownerId);
+        assert.equal(out.nextConversationId, sub2Id);
+        assert.ok(fs.existsSync(out.digestPath));
+        assert.equal(fs.readFileSync(summaryFile, "utf8").includes("<!-- EPISODE_DIGEST -->"), false);
+
+        // Also record a main chain so mainChains vs subagentChains isolation is verified
+        recordHandoffLink({
+          oldId: ownerId,
+          newId: mainNextId,
+          origTitle: "Main Project",
+          newTitle: "Main Project (Part 2)",
+        });
+
+        const all = listAllChains({ language: "en" });
+        assert.equal(all.totalChains, 2);
+        assert.equal(all.totalMainChains, 1);
+        assert.equal(all.totalSubagentChains, 1);
+        assert.equal(all.mainChains[0].rootId, ownerId);
+        assert.equal(all.subagentChains[0].kind, "subagent");
+        assert.equal(all.subagentChains[0].ownerConversationId, ownerId);
+        assert.equal(all.subagentChains[0].length, 2);
+
+        const subOnly = listAllChains({ kind: "subagent", language: "en" });
+        assert.equal(subOnly.totalChains, 1);
+
+        const mcpList = await listHandoffChain({ language: "en" });
+        assert.ok(mcpList.compactText.includes("[Subagent"));
+        assert.ok(mcpList.compactText.includes(ownerId.slice(0, 8)));
+
+        // Record another relay link sub2 -> sub3 and test fallback lineage recovery without chains.json/state.json
+        recordSubagentRelayLink({
+          prevId: sub2Id,
+          nextId: sub3Id,
+          ownerId,
+          role: "Codebase Auditor",
+        });
+        const fullSubChain = getChainForConversation(sub3Id);
+        assert.equal(fullSubChain.chainLength, 3);
+
+        // Wipe chains.json & state.json -> reconstruct sub1 -> sub2 -> sub3 cleanly from transcript header!
+        fs.unlinkSync(getChainsPath());
+        if (fs.existsSync(getStatePath())) fs.unlinkSync(getStatePath());
+        const recovered = getChainForConversation(sub3Id);
+        assert.equal(recovered.chainLength, 3);
+        assert.equal(recovered.rootId, sub1Id);
+        assert.equal(recovered.chain[1].kind, "subagent");
+        assert.equal(recovered.chain[2].ownerConversationId, ownerId);
+      }
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const suites = [
     ["config & thresholds", testConfigAndThresholds],
@@ -2138,6 +3800,14 @@ async function main() {
     ["context report & fallback", testContextReportAndFallback],
     ["MCP search, slice & chain", testMcpSearchSliceAndChain],
     ["hooks, handoff & installer", testHooksAndHandoffScripts],
+    ["file lock & atomic JSON", testFileLock],
+    ["decoupled paths, migration & app dirs", testDecoupledPathsMigrationAndAppDirs],
+    ["subagent guard, catalog & CLI wording", testSubagentGuardCatalogAndCliWording],
+    ["subagent relay sequence & CLI", testSubagentRelaySequenceAndCli],
+    ["guard transcript expanded", testGuardTranscriptExpanded],
+    ["history index v2 & seamless lineage", testHistoryIndexV2AndSeamlessLineage],
+    ["handoff end-to-end mock LS", testHandoffEndToEndMockServer],
+    ["sidecar handlers integration", testSidecarHandlers],
     ["static hygiene & syntax", testStaticHygieneAndSyntax],
   ];
 

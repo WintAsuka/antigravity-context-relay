@@ -4,15 +4,44 @@ import path from "node:path";
 import {
   PLUGIN_ROOT,
   getStatePath,
+  getLegacyStatePath,
   findTranscriptPaths,
+  inferAppDirFromPath,
   isMainEntry,
 } from "../lib/paths.mjs";
+import { readJsonSafe, updateJsonLocked } from "../lib/file-lock.mjs";
 import { readConfig, resolveThreshold, normalizeLanguage } from "../lib/config.mjs";
 import { getActivePromptInfo } from "../lib/prompt-loader.mjs";
-import { generateContextReport } from "../lib/context-report.mjs";
+import {
+  generateContextReport,
+  inspectConversationSubagent,
+} from "../lib/context-report.mjs";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_SUBAGENT_MODES = new Set(["codex_relay", "skip", "standard"]);
+
+export function resolveEffectiveSubagentMode(config = {}, env = process.env) {
+  const rawEnv = String(env?.AUTO_HANDOFF_SUBAGENT_MODE || "")
+    .trim()
+    .toLowerCase();
+  if (VALID_SUBAGENT_MODES.has(rawEnv)) {
+    return rawEnv;
+  }
+  if (String(env?.AUTO_HANDOFF_ALLOW_SUBAGENTS || "").trim() === "1") {
+    return "standard";
+  }
+  if (VALID_SUBAGENT_MODES.has(config?.subagentMode)) {
+    return config.subagentMode;
+  }
+  if (config?.skipSubagents === true) {
+    return "skip";
+  }
+  if (config?.skipSubagents === false) {
+    return "standard";
+  }
+  return "codex_relay";
+}
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -32,14 +61,6 @@ function readStdin() {
       resolve(data);
     });
   });
-}
-
-function readJsonSafe(filePath, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return fallback;
-  }
 }
 
 export function extractConversationId(payload = {}, env = process.env) {
@@ -148,6 +169,7 @@ export function buildSystemMessage({
   promptInfo,
   transcriptPath,
   handoffScriptPath,
+  isCli,
 }) {
   const lang = normalizeLanguage(config?.language ?? resolved?.language);
   const usedTokens = report.used_tokens;
@@ -155,6 +177,14 @@ export function buildSystemMessage({
   const hardThreshold = resolved.threshold;
   const softThreshold = resolved.softThreshold ?? hardThreshold;
   const hasSoftZone = Boolean(resolved.hasSoftZone && softThreshold < hardThreshold);
+  const effectiveIsCli =
+    typeof isCli === "boolean"
+      ? isCli
+      : Boolean(
+          (process.env.ANTIGRAVITY_CLI &&
+            String(process.env.ANTIGRAVITY_CLI).trim() !== "0") ||
+            report?.app_dir === "antigravity-cli"
+        );
 
   if (lang === "zh") {
     const budgetTokens = report.request_budget_tokens || "未知";
@@ -173,17 +203,23 @@ export function buildSystemMessage({
         : "";
       if (isSoft) {
         const runway = Math.max(0, hardThreshold - usedTokens);
+        const handoffActionZh = effectiveIsCli
+          ? "发送 `/handoff` 手动交接"
+          : "发送 `/handoff` 或点击侧边栏按钮手动交接";
         return (
           `[AUTO_HANDOFF_SOFT_REMINDER] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
           `（已进入软提醒区间：${thresholdSpan}，来源 ${resolved.source}；距硬线还剩 ${runway} tokens；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}）。` +
-          ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请先顺利完成当前正在处理的子任务收尾，并在本次回复末尾温和提示用户上下文已进入可交接区间，可在合适时机发送 \`/handoff\` 或点击侧边栏按钮手动交接。`
+          ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请先顺利完成当前正在处理的子任务收尾，并在本次回复末尾温和提示用户上下文已进入可交接区间，可在合适时机${handoffActionZh}。`
         );
       }
+      const handoffActionZhHard = effectiveIsCli
+        ? "可发送 `/handoff` 手动触发交接"
+        : "可发送 `/handoff` 或点击侧边栏按钮手动触发交接";
       return (
         `[AUTO_HANDOFF_REMINDER] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
         `（触发${hasSoftZone ? `硬阈值 ${hardThreshold}，软线 ${softThreshold}` : `阈值 ${hardThreshold}`}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
         `${compactedNote}` +
-        ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请在本次回复末尾简要提醒用户当前上下文水位已达交接阈值，可发送 \`/handoff\` 或点击侧边栏按钮手动触发交接。` +
+        ` 当前插件模式为「仅提醒（remind_only）」，请勿自动新建对话；请在本次回复末尾简要提醒用户当前上下文水位已达交接阈值，${handoffActionZhHard}。` +
         compactedRecallHint
       );
     }
@@ -257,19 +293,22 @@ export function buildSystemMessage({
     const compactedRecallHint = report.compacted
       ? ` To recover pre-compaction context from the current session, call \`handoff_search(conversationId="${conversationId}", query="...")\` + \`handoff_slice\`.`
       : "";
+    const handoffActionEn = effectiveIsCli
+      ? "they can run `/handoff`"
+      : "they can run `/handoff` or click the side-panel button";
     if (isSoft) {
       const runway = Math.max(0, hardThreshold - usedTokens);
       return (
         `[AUTO_HANDOFF_SOFT_REMINDER] Active model "${modelLabel}" context has reached ${usedTokens} tokens` +
         ` (entered soft advisory zone: ${thresholdSpanEn}, source ${resolved.source}; ${runway} tokens before hard cap; request budget ${budgetTokens} / window limit ${limitTokens}).` +
-        ` Mode is "remind_only" — do NOT auto-create a new conversation. Finish your current sub-task cleanly and gently remind the user at the end of your reply that context is in the handoff window and they can run \`/handoff\` or click the side-panel button.`
+        ` Mode is "remind_only" — do NOT auto-create a new conversation. Finish your current sub-task cleanly and gently remind the user at the end of your reply that context is in the handoff window and ${handoffActionEn}.`
       );
     }
     return (
       `[AUTO_HANDOFF_REMINDER] Active model "${modelLabel}" context has reached ${usedTokens} tokens` +
       ` (${hasSoftZone ? `hard threshold ${hardThreshold}, soft ${softThreshold}` : `threshold ${hardThreshold}`}, source ${resolved.source}; request budget ${budgetTokens} / window limit ${limitTokens}; reason ${triggerReason}).` +
       `${compactedNoteEn}` +
-      ` Mode is "remind_only" — do NOT auto-create a new conversation. Briefly remind the user at the end of your reply that the handoff threshold has been reached and they can run \`/handoff\` or click the side-panel button.` +
+      ` Mode is "remind_only" — do NOT auto-create a new conversation. Briefly remind the user at the end of your reply that the handoff threshold has been reached and ${handoffActionEn}.` +
       compactedRecallHint
     );
   }
@@ -326,6 +365,110 @@ export function buildSystemMessage({
     ` 1) Read the active summary template (${promptLabelEn}) and write a high-fidelity structured summary into \`handoff_summary.md\` under the current session scratch directory (include the forward handoff brief plus trailing \`<!-- EPISODE_DIGEST -->\` archived separately without using next-gen context; record exact pause point, pending tasks, old ID \`${conversationId}\`, and transcript path \`${transcriptPath}\`; never read full transcripts);` +
     ` 2) Run \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation preserving the original title;` +
     ` 3) Reply with the clickable link \`[<newTitle>](conversation://<newConversationId>)\` and stop working in this old conversation.`
+  );
+}
+
+export function buildSubagentRelayMessage({
+  conversationId,
+  parentConversationId = "",
+  report,
+  resolved,
+  config,
+  triggerReason,
+  triggerLevel = "hard",
+  transcriptPath,
+  relayScriptPath,
+}) {
+  const lang = normalizeLanguage(config?.language ?? resolved?.language);
+  const usedTokens = report.used_tokens;
+  const isSoft = triggerLevel === "soft";
+  const hardThreshold = resolved.threshold;
+  const softThreshold = resolved.softThreshold ?? hardThreshold;
+  const hasSoftZone = Boolean(resolved.hasSoftZone && softThreshold < hardThreshold);
+  const ownerId = String(parentConversationId || "").trim();
+  const relayHeader = `<!-- AUTO_HANDOFF_SUBAGENT_RELAY prev=${conversationId}${ownerId ? ` owner=${ownerId}` : ""} -->`;
+  const ownerFlag = ownerId ? ` --owner-id "${ownerId}"` : "";
+
+  if (lang === "zh") {
+    const budgetTokens = report.request_budget_tokens || "未知";
+    const limitTokens = report.limit_tokens || "未知";
+    const modelLabel = String(report.model || report.model_id || "未知模型");
+    const thresholdSpan = hasSoftZone
+      ? `软提醒 ${softThreshold} / 硬接管 ${hardThreshold}`
+      : `阈值 ${hardThreshold}`;
+    const compactedNote = report.compacted
+      ? " ⚠️ 当前子代理已触发原生压缩（compacted=true），建议立刻切接力防止失忆。"
+      : "";
+
+    if (config.mode === "remind_only") {
+      return (
+        `[AUTO_HANDOFF_SUBAGENT_REMINDER] 当前子代理「${modelLabel}」上下文已达 ${usedTokens} tokens` +
+        `（${thresholdSpan}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}）。` +
+        `${compactedNote}` +
+        ` 当前处于 \`remind_only\` 模式：**严禁调用 \`handoff.mjs\` 或 \`CreateConversation\` 创建顶层对话**；若需换代接力，可在回复中附带 \`[SUBAGENT_RELAY_REQUIRED]\` 与 \`${relayHeader}\` 及约 400–800 字 Codex 工作记忆卡片，请父会话派兄弟子代理继续。`
+      );
+    }
+
+    if (isSoft) {
+      const runway = Math.max(0, hardThreshold - usedTokens);
+      return (
+        `[AUTO_HANDOFF_SUBAGENT_ADVISORY] 当前子代理「${modelLabel}」上下文已达 ${usedTokens} tokens` +
+        `（进入软提醒区间：${thresholdSpan}，来源 ${resolved.source}；距硬线还剩约 ${runway} tokens；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}）。` +
+        ` 本条为【子代理 Codex 扁平接力择机提示】，只提醒一次：**严禁调用 \`handoff.mjs\` 或 \`CreateConversation\`（会污染主列表并脱离父子等待链）**。` +
+        ` 请先干净完成当前正在收尾的原子步骤，准备开启下一阶段前或硬线前立即收口并向父会话回传接力包：` +
+        `1) 凝练约 400–800 字 Codex 风格工作记忆卡片（含已完成、未完成清单、精确文件路径/符号/行号锚点、Dead Ends 与原日志路径 \`${transcriptPath}\`；若有写入/命令权限，可写入 \`scratch/handoff_summary.md\` 并运行 \`node "${relayScriptPath}" --conversation-id "${conversationId}"${ownerFlag} --summary-file "<卡片路径>"\` 记入独立子代理序列）；` +
+        `2) 在回传父会话的消息开头包含标记 \`[SUBAGENT_RELAY_REQUIRED]\` 与 \`${relayHeader}\`，提示父会话派生新兄弟子代理无缝接力。`
+      );
+    }
+
+    return (
+      `[AUTO_HANDOFF_SUBAGENT_RELAY] 当前子代理「${modelLabel}」上下文已达 ${usedTokens} tokens` +
+      `（${thresholdSpan}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
+      `${compactedNote}` +
+      ` 请立即原地暂停手头任务（禁止继续改代码、跑后续测试或深挖长文，**严禁调用 \`handoff.mjs\` 或 \`CreateConversation\`**），立即走 Codex 扁平接力收口：` +
+      `1) 凝练约 400–800 字高密度 Codex 工作记忆卡片（含中断现场、已完成项、剩余待办、精确文件/符号/行号锚点、Dead Ends 及原日志 \`${transcriptPath}\`；若有命令权限，建议写至 \`scratch/handoff_summary.md\` 并运行 \`node "${relayScriptPath}" --conversation-id "${conversationId}"${ownerFlag} --summary-file "<卡片路径>"\` 将本节点记入独立子代理序列与 FTS5 索引）；` +
+      `2) 立即结束当前子代理并返回结果给父会话，消息首行请附带 \`[SUBAGENT_RELAY_REQUIRED]\` 与 \`${relayHeader}\` 及完整 Codex 卡片，由父会话立刻派生同级兄弟子代理继续推进。`
+    );
+  }
+
+  const budgetTokens = report.request_budget_tokens || "unknown";
+  const limitTokens = report.limit_tokens || "unknown";
+  const modelLabel = String(report.model || report.model_id || "Unknown Model");
+  const thresholdSpanEn = hasSoftZone
+    ? `soft ${softThreshold} / hard ${hardThreshold}`
+    : `threshold ${hardThreshold}`;
+  const compactedNoteEn = report.compacted
+    ? " Native compaction (compacted=true) was detected in this subagent; relay immediately to avoid amnesia."
+    : "";
+
+  if (config.mode === "remind_only") {
+    return (
+      `[AUTO_HANDOFF_SUBAGENT_REMINDER] Subagent "${modelLabel}" context has reached ${usedTokens} tokens` +
+      ` (${thresholdSpanEn}, source ${resolved.source}; request budget ${budgetTokens} / window limit ${limitTokens}).` +
+      `${compactedNoteEn}` +
+      ` Mode is "remind_only" — NEVER call \`handoff.mjs\` or \`CreateConversation\`. If a relay is needed, finish cleanly and return \`[SUBAGENT_RELAY_REQUIRED]\` with \`${relayHeader}\` and a concise 400-800 word Codex working-memory packet to the parent session.`
+    );
+  }
+
+  if (isSoft) {
+    const runway = Math.max(0, hardThreshold - usedTokens);
+    return (
+      `[AUTO_HANDOFF_SUBAGENT_ADVISORY] Subagent "${modelLabel}" context has reached ${usedTokens} tokens` +
+      ` (entered soft advisory zone: ${thresholdSpanEn}, source ${resolved.source}; ~${runway} tokens before hard takeover; request budget ${budgetTokens} / window limit ${limitTokens}).` +
+      ` This is a one-time Codex-style flat relay advisory: **NEVER call \`handoff.mjs\` or \`CreateConversation\`** (subagents must stay off the top-level conversation list).` +
+      ` Finish your current in-flight atomic step cleanly, then return a relay packet before starting the next phase:` +
+      ` 1) Write a concise 400-800 word Codex working-memory brief (completed work, remaining checklist, exact file/symbol/line anchors, dead ends, and transcript \`${transcriptPath}\`; if file/shell tools are available, save to \`scratch/handoff_summary.md\` and run \`node "${relayScriptPath}" --conversation-id "${conversationId}"${ownerFlag} --summary-file "<brief path>"\` to archive this step in the isolated subagent sequence);` +
+      ` 2) Return your response to the parent session prefixed with \`[SUBAGENT_RELAY_REQUIRED]\` and \`${relayHeader}\` so the parent spawns a fresh sibling subagent to continue.`
+    );
+  }
+
+  return (
+    `[AUTO_HANDOFF_SUBAGENT_RELAY] Subagent "${modelLabel}" context has reached ${usedTokens} tokens` +
+    ` (${thresholdSpanEn}, source ${resolved.source}; request budget ${budgetTokens} / window limit ${limitTokens}; reason ${triggerReason}).` +
+    `${compactedNoteEn}` +
+    ` Immediately pause the task in place (do NOT edit more files or run more searches/tests, and **NEVER call \`handoff.mjs\` or \`CreateConversation\`**) and emit a Codex-style flat relay packet:` +
+    ` 1) Compose a concise 400-800 word Codex working-memory brief (exact pause point, completed items, remaining checklist, exact file/symbol/line anchors, dead ends, and transcript \`${transcriptPath}\`; if file/shell tools are available, write to \`scratch/handoff_summary.md\` and run \`node "${relayScriptPath}" --conversation-id "${conversationId}"${ownerFlag} --summary-file "<brief path>"\` to register this checkpoint in the isolated subagent sequence);` +
+    ` 2) Immediately return your reply to the parent session starting with \`[SUBAGENT_RELAY_REQUIRED]\` and \`${relayHeader}\` plus the full Codex brief so the parent spawns a fresh sibling subagent to resume.`
   );
 }
 
@@ -403,6 +546,11 @@ function outputEmpty() {
 }
 
 async function main() {
+  if (process.env.AUTO_HANDOFF_DISABLE === "1") {
+    outputEmpty();
+    return;
+  }
+
   const rawInput = await readStdin();
   let payload = {};
   try {
@@ -419,11 +567,49 @@ async function main() {
     return;
   }
 
+  const preferredAppDir = inferAppDirFromPath(
+    payload.transcriptPath || payload.artifactDirectoryPath || ""
+  );
   const config = readConfig();
-  const report = await generateContextReport({ conversationId });
+  const subagentMode = resolveEffectiveSubagentMode(config, process.env);
+  const hookEventName = String(payload?.hookEventName || "").trim();
+
+  const subMeta = await inspectConversationSubagent(conversationId, preferredAppDir);
+  if (subMeta?.isSubagent) {
+    if (subagentMode === "skip") {
+      outputEmpty();
+      return;
+    }
+    if (subagentMode === "codex_relay" && hookEventName === "Stop") {
+      outputEmpty();
+      return;
+    }
+  }
+
+  const report = await generateContextReport({
+    conversationId,
+    appDir: preferredAppDir,
+  });
+  const isSubagentSession = Boolean(subMeta?.isSubagent || report?.is_subagent);
+  if (isSubagentSession) {
+    if (subagentMode === "skip") {
+      outputEmpty();
+      return;
+    }
+    if (subagentMode === "codex_relay" && hookEventName === "Stop") {
+      outputEmpty();
+      return;
+    }
+  }
+  const parentConversationId =
+    subMeta?.parentConversationId || report?.parent_conversation_id || "";
+
   const statePath = getStatePath();
+  const legacyStatePath = getLegacyStatePath();
   const isDryRun = process.env.AUTO_HANDOFF_DRY_RUN === "1";
-  const state = readJsonSafe(statePath, {});
+  const state = fs.existsSync(statePath)
+    ? readJsonSafe(statePath, {})
+    : readJsonSafe(legacyStatePath, {});
 
   const evalResult = evaluateHookDecision({
     payload,
@@ -439,24 +625,49 @@ async function main() {
   }
 
   if (!isDryRun) {
-    const prev = state[conversationId] || {};
-    if (evalResult.triggerLevel === "soft") {
-      state[conversationId] = {
-        ...prev,
-        softLastTokens: report.used_tokens,
-        softTriggeredAt: new Date().toISOString(),
-      };
-    } else {
-      state[conversationId] = {
-        ...prev,
-        lastTokens: report.used_tokens,
-        triggeredAt: new Date().toISOString(),
-        triggeredReason: evalResult.triggerReason,
-        compactedTriggered: Boolean(prev.compactedTriggered || evalResult.hitCompacted),
-      };
-    }
+    const now = new Date().toISOString();
     try {
-      fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n", "utf8");
+      updateJsonLocked(
+        statePath,
+        (curState) => {
+          const next =
+            curState && typeof curState === "object" && !Array.isArray(curState)
+              ? curState
+              : {};
+          const prev =
+            next[conversationId] && typeof next[conversationId] === "object"
+              ? next[conversationId]
+              : {};
+          const subMetaPatch = isSubagentSession
+            ? {
+                kind: "subagent",
+                ...(parentConversationId ? { ownerConversationId: parentConversationId } : {}),
+              }
+            : {};
+          if (evalResult.triggerLevel === "soft") {
+            next[conversationId] = {
+              ...prev,
+              ...subMetaPatch,
+              softLastTokens: report.used_tokens,
+              softTriggeredAt: now,
+            };
+          } else {
+            next[conversationId] = {
+              ...prev,
+              ...subMetaPatch,
+              lastTokens: report.used_tokens,
+              triggeredAt: now,
+              triggeredReason: evalResult.triggerReason,
+              compactedTriggered: Boolean(
+                prev.compactedTriggered || evalResult.hitCompacted
+              ),
+            };
+          }
+          return next;
+        },
+        {},
+        { seedFromPath: legacyStatePath }
+      );
     } catch {
       // Fail-open on state write error
     }
@@ -467,19 +678,36 @@ async function main() {
     language: config.language,
     seamlessMode: Boolean(config.seamlessMode),
   });
-  const { transcriptPath } = findTranscriptPaths(conversationId, report.app_dir || "");
-  const handoffScriptPath = path.join(PLUGIN_ROOT, "scripts", "handoff.mjs");
-  const systemMessage = buildSystemMessage({
+  const { transcriptPath } = findTranscriptPaths(
     conversationId,
-    report,
-    resolved: evalResult.resolved,
-    config,
-    triggerReason: evalResult.triggerReason,
-    triggerLevel: evalResult.triggerLevel,
-    promptInfo,
-    transcriptPath,
-    handoffScriptPath,
-  });
+    report.app_dir || preferredAppDir || ""
+  );
+  const handoffScriptPath = path.join(PLUGIN_ROOT, "scripts", "handoff.mjs");
+  const relayScriptPath = path.join(PLUGIN_ROOT, "scripts", "subagent-relay.mjs");
+  const systemMessage =
+    isSubagentSession && subagentMode === "codex_relay"
+      ? buildSubagentRelayMessage({
+          conversationId,
+          parentConversationId,
+          report,
+          resolved: evalResult.resolved,
+          config,
+          triggerReason: evalResult.triggerReason,
+          triggerLevel: evalResult.triggerLevel,
+          transcriptPath,
+          relayScriptPath,
+        })
+      : buildSystemMessage({
+          conversationId,
+          report,
+          resolved: evalResult.resolved,
+          config,
+          triggerReason: evalResult.triggerReason,
+          triggerLevel: evalResult.triggerLevel,
+          promptInfo,
+          transcriptPath,
+          handoffScriptPath,
+        });
 
   const output = buildHookOutput({
     isStop: evalResult.isStop,

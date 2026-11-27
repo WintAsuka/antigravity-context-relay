@@ -2,7 +2,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { fileURLToPath } from "node:url";
 import {
   PLUGIN_ROOT,
   UUID_RE,
@@ -11,6 +10,7 @@ import {
   getDigestPath,
   getHistoryIndexPath,
   getStatePath,
+  isMainEntry,
 } from "../lib/paths.mjs";
 import { getChainForConversation, listAllChains } from "../lib/chains.mjs";
 import { formatCompactToolLine } from "../lib/digest.mjs";
@@ -23,6 +23,10 @@ import { getRuntimeLanguage } from "../lib/i18n.mjs";
 
 const CONVERSATION_LINK_RE =
   /conversation:\/\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+const SEAMLESS_PREV_RE =
+  /<!--\s*AUTO_HANDOFF_SEAMLESS\b[^>]*\bprev=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+const SUBAGENT_RELAY_PREV_RE =
+  /<!--\s*AUTO_HANDOFF_SUBAGENT_RELAY\b[^>]*\bprev=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 
 const NON_TOOL_STEP_TYPES = new Set([
   "USER_INPUT",
@@ -500,14 +504,42 @@ export async function sliceTranscript(args = {}) {
   };
 }
 
-function readStateJsonSafe() {
+function readJsonObjectSafe(filePath) {
   try {
-    const raw = fs.readFileSync(getStatePath(), "utf8");
+    const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
+}
+
+function readStateJsonSafe() {
+  const statePath = getStatePath();
+  const legacyPath = path.join(PLUGIN_ROOT, ".state.json");
+  const primary = readJsonObjectSafe(statePath);
+  const samePath =
+    process.platform === "win32"
+      ? path.resolve(statePath).toLowerCase() === path.resolve(legacyPath).toLowerCase()
+      : path.resolve(statePath) === path.resolve(legacyPath);
+  if (samePath) {
+    return primary;
+  }
+  const legacy = readJsonObjectSafe(legacyPath);
+  const merged = { ...legacy, ...primary };
+  for (const [key, val] of Object.entries(legacy)) {
+    if (
+      val &&
+      typeof val === "object" &&
+      !Array.isArray(val) &&
+      primary[key] &&
+      typeof primary[key] === "object" &&
+      !Array.isArray(primary[key])
+    ) {
+      merged[key] = { ...val, ...primary[key] };
+    }
+  }
+  return merged;
 }
 
 async function readFirstLine(filePath) {
@@ -529,12 +561,15 @@ async function readFirstLine(filePath) {
 
 function extractParentFromText(text, selfId) {
   if (!text) return "";
-  CONVERSATION_LINK_RE.lastIndex = 0;
-  let match;
-  while ((match = CONVERSATION_LINK_RE.exec(text)) !== null) {
-    const candidate = match[1];
-    if (candidate && candidate.toLowerCase() !== selfId.toLowerCase()) {
-      return candidate;
+  const selfLower = String(selfId || "").toLowerCase();
+  for (const re of [CONVERSATION_LINK_RE, SEAMLESS_PREV_RE, SUBAGENT_RELAY_PREV_RE]) {
+    re.lastIndex = 0;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const candidate = match[1];
+      if (candidate && candidate.toLowerCase() !== selfLower) {
+        return candidate;
+      }
     }
   }
   return "";
@@ -638,10 +673,16 @@ function formatCompactChainText(chainData, maxChars = 5500, language = "") {
       return lines.join("\n");
     }
     for (const c of chainData.chains) {
+      const subBadge =
+        c.kind === "subagent"
+          ? isZh
+            ? `[子代理${c.ownerConversationId ? ` · 所属 \`${c.ownerConversationId.slice(0, 8)}\`` : ""}] `
+            : `[Subagent${c.ownerConversationId ? ` · owner \`${c.ownerConversationId.slice(0, 8)}\`` : ""}] `
+          : "";
       lines.push(
         isZh
-          ? `\n### ${c.rootTitle || "未命名对话链"} (${c.length} 代 · root \`${String(c.rootId || "").slice(0, 8)}\`)`
-          : `\n### ${c.rootTitle || "Untitled Chain"} (${c.length} gen(s) · root \`${String(c.rootId || "").slice(0, 8)}\`)`
+          ? `\n### ${subBadge}${c.rootTitle || "未命名对话链"} (${c.length} 代 · root \`${String(c.rootId || "").slice(0, 8)}\`)`
+          : `\n### ${subBadge}${c.rootTitle || "Untitled Chain"} (${c.length} gen(s) · root \`${String(c.rootId || "").slice(0, 8)}\`)`
       );
       for (const n of c.nodes || []) {
         const flags = isZh
@@ -1289,19 +1330,6 @@ function startStdioServer() {
   process.on("SIGTERM", shutdown);
 }
 
-const isEntry = (() => {
-  if (!process.argv[1]) return false;
-  try {
-    const selfPath = fs.realpathSync(fileURLToPath(import.meta.url));
-    const entryPath = fs.realpathSync(path.resolve(process.argv[1]));
-    return process.platform === "win32"
-      ? selfPath.toLowerCase() === entryPath.toLowerCase()
-      : selfPath === entryPath;
-  } catch {
-    return false;
-  }
-})();
-
-if (isEntry) {
+if (isMainEntry(import.meta.url)) {
   startStdioServer();
 }

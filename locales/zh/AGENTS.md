@@ -17,3 +17,7 @@
      4. 在普通新开对话中涉及过往项目会话时，无参调 `handoff_list_chain()` / `handoff_timeline()` 列出历史链与各代档案，或 `handoff_search_chain(query=...)` 跨代检索。
    - **不要优先翻旧对话**：核实当前代码库结构、文件最新内容或命令状态时，以直接读工作区文件 / 跑命令为准；当前上下文已完整给出的信息不重复检索。
    - **渐进回查漏斗与红线**：`handoff_timeline`（免猜词纵览每代历程档案或查看单代轮次行号骨架）/`handoff_list_chain` → `handoff_search_chain` / `handoff_search`（FTS5 索引优先命中档案，支持 `scope="digests"`、`types="chat_only"`、`order="newest"`）→ `handoff_slice`（窄范围切原文，默认仅工具单行摘要）。**严禁整文件读取旧 `transcript.jsonl` / `transcript_full.jsonl` 全文**。
+5. **子代理扁平 Codex 接力协议（`[SUBAGENT_RELAY_REQUIRED]`）**：
+   - 当 `subagentMode` 为 `"codex_relay"`（默认）时，子代理逼近阈值会暂停并输出携带 `[SUBAGENT_RELAY_REQUIRED]` 与 `<!-- AUTO_HANDOFF_SUBAGENT_RELAY prev=<S1> owner=<P> -->` 的 400–800 字 Codex 工作记忆卡片，严禁调用 `CreateConversation` 污染主对话列表。
+   - 当父会话收到子代理发回的 `[SUBAGENT_RELAY_REQUIRED]` 时：不要把它视为任务失败或自己硬扛重写；请直接用原 `TypeName` / `Model` / `Workspace`（`Role` 追加 `(续1)` / `(续2)`）调用 `invoke_subagent` 派生同级兄弟子代理，把 `<!-- AUTO_HANDOFF_SUBAGENT_RELAY ... -->` 头部、Codex 卡片与 `handoff_search(conversationId="<S1>")` 回查锚点完整传给新子代理继续推进。如已生成新子代理 `S2`，可按需调用 `scripts/subagent-relay.mjs --conversation-id <S1> --next-id <S2> --owner-id <P>` 将独立 `subagent` 序列串入 `chains.json`。
+6. **用户配置、状态与宿主目录说明**：用户配置（`language`、阈值、`subagentMode` 等）与运行状态独立保存在 `~/.gemini/auto-handoff/config.json` 与 `~/.gemini/auto-handoff/state.json`（插件升级不覆盖；默认 `subagentMode: "codex_relay"` 让子代理走独立 Codex 接力序列而不污染主聊天列表，设为 `"skip"` 则完全跳过）。会话与日志探测同时支持 `antigravity`、`antigravity-cli` 与 `antigravity-ide`。

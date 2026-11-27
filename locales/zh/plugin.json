@@ -5,6 +5,12 @@
   "description": "Live context window monitor, configurable dynamic handoff threshold, structured continuation conversations, and transcript search/slice MCP tools.",
   "version": "2.0.0",
   "license": "MIT",
+  "author": "WintAsuka",
+  "homepage": "https://github.com/WintAsuka/antigravity-auto-handoff",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WintAsuka/antigravity-auto-handoff"
+  },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/handoff 生成当前对话的结构化大总结并无缝开启继承标题的新对话",

@@ -12,6 +12,7 @@ description: >-
 2. **软提醒自主择机（`[AUTO_HANDOFF_ADVISORY]`）**：进入软提醒区间（如默认 `80%–90%`）时首次 `PreInvocation` 注入。不强行打断正在收尾的局部改动或测试；待当前子任务告一段落或开启下一大阶段前，主动按下方步骤完成交接并返回新对话链接。
 3. **仅提醒模式（`remind_only`）**：如果收到 `[AUTO_HANDOFF_SOFT_REMINDER]` 或 `[AUTO_HANDOFF_REMINDER]`，不要自动新建对话，只需在完成当前收尾/回复结尾时提醒用户可按需运行 `/handoff`；除非用户明确要求交接。
 4. **手动触发**：用户输入 `/handoff` 或明确要求总结并交接到新对话。
+5. **配置、状态与子代理策略**：用户配置与会话状态独立存放在 `~/.gemini/auto-handoff/config.json` 与 `~/.gemini/auto-handoff/state.json`（与插件目录解耦，升级不丢失设置）。默认开启 `subagentMode: "codex_relay"` 让子代理走父会话扁平 Codex 接力序列（子代理触发 `[AUTO_HANDOFF_SUBAGENT_RELAY]` 时返回 `[SUBAGENT_RELAY_REQUIRED]` 与 400–800 字卡片供父会话派生兄弟子代理续跑，可按需用 `scripts/subagent-relay.mjs` 记入独立序列，绝不调用 `handoff.mjs` / `CreateConversation`）；会话与日志路径解析同时支持 `antigravity`、`antigravity-cli` 与 `antigravity-ide`。
 
 ## 执行步骤
 
@@ -31,7 +32,7 @@ description: >-
 - 若已知本对话发生过原生压缩，标出需要用 `handoff_search` 核实的早期模块。
 
 ### 第三步：调用交接脚本创建继承标题的新对话
-运行插件目录下的 `scripts/handoff.mjs`（具体绝对路径会随 `[AUTO_HANDOFF_TRIGGERED]` 一起注入，或位于 `~/.gemini/config/plugins/auto-handoff/scripts/handoff.mjs`；若用户本次通过 `/handoff <模板名>` 临时指定了模板，请带上 `--template "<模板名或ID>"`；可选 `--seamless` / `--no-seamless` 与 `--archive-previous` / `--no-archive-previous` 覆写配置；若终端沙箱拦截访问 `ANTIGRAVITY_LS_ADDRESS`，在沙箱外重试该命令即可）：
+运行插件目录下的 `scripts/handoff.mjs`（具体绝对路径会随 `[AUTO_HANDOFF_TRIGGERED]` 一起注入，或位于 `~/.gemini/config/plugins/auto-handoff/scripts/handoff.mjs`；若用户本次通过 `/handoff <模板名>` 临时指定了模板，请带上 `--template "<模板名或ID>"`；可选 `--seamless` / `--no-seamless` 与 `--archive-previous` / `--no-archive-previous` 覆写 `~/.gemini/auto-handoff/config.json` 配置；若终端沙箱拦截访问 `ANTIGRAVITY_LS_ADDRESS`，在沙箱外重试该命令即可）：
 
 ```bash
 node "<PLUGIN_ROOT>/scripts/handoff.mjs" --summary-file "<Artifact Directory Path>/scratch/handoff_summary.md" [--template "<模板名或ID>"]

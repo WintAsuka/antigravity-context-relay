@@ -12,6 +12,7 @@ description: >-
 2. **Soft Advisory (`[AUTO_HANDOFF_ADVISORY]`)**: Injected once on the first `PreInvocation` inside the soft zone (default `80%–90%`). Do not interrupt an in-flight atomic edit or verification; once the current sub-task wraps up or before starting the next large phase, proactively execute the steps below to hand off cleanly.
 3. **Remind-Only Mode (`remind_only`)**: When receiving `[AUTO_HANDOFF_SOFT_REMINDER]` or `[AUTO_HANDOFF_REMINDER]`, do not auto-create a new conversation; finish cleanly and remind the user at the end of your reply that they can run `/handoff`, unless the user explicitly asks to hand off now.
 4. **Manual Trigger**: The user sends `/handoff` or explicitly asks to summarize and continue in a new conversation.
+5. **Configuration, State & Subagent Policy**: User settings and per-session state live in `~/.gemini/auto-handoff/config.json` and `~/.gemini/auto-handoff/state.json` (decoupled from the plugin folder so upgrades preserve settings). By default `subagentMode: "codex_relay"` keeps subagent sessions on a flat parent-mediated Codex relay sequence (receiving `[AUTO_HANDOFF_SUBAGENT_RELAY]` / `[AUTO_HANDOFF_SUBAGENT_ADVISORY]` and returning `[SUBAGENT_RELAY_REQUIRED]` instead of calling `handoff.mjs` / `CreateConversation`), and transcript/DB lookup supports `antigravity`, `antigravity-cli`, and `antigravity-ide`.
 
 ## Execution Steps
 
@@ -31,7 +32,7 @@ Write structured Markdown into the current session's scratch folder (`<Artifact 
 - If the conversation experienced native compaction (`compacted=true`), note early modules that the incoming session should verify with `handoff_search`.
 
 ### Step 3: Run the Handoff Script to Create the Continuation Conversation
-Run `scripts/handoff.mjs` under the plugin directory (the exact absolute path is included in `[AUTO_HANDOFF_TRIGGERED]`, or at `~/.gemini/config/plugins/auto-handoff/scripts/handoff.mjs`; pass `--template "<name or id>"` if the user specified one for `/handoff`; optional flags `--seamless` / `--no-seamless` and `--archive-previous` / `--no-archive-previous` override `config.json`; if a sandbox blocks `ANTIGRAVITY_LS_ADDRESS`, re-run outside the sandbox):
+Run `scripts/handoff.mjs` under the plugin directory (the exact absolute path is included in `[AUTO_HANDOFF_TRIGGERED]`, or at `~/.gemini/config/plugins/auto-handoff/scripts/handoff.mjs`; pass `--template "<name or id>"` if the user specified one for `/handoff`; optional flags `--seamless` / `--no-seamless` and `--archive-previous` / `--no-archive-previous` override `~/.gemini/auto-handoff/config.json`; if a sandbox blocks `ANTIGRAVITY_LS_ADDRESS`, re-run outside the sandbox):
 
 ```bash
 node "<PLUGIN_ROOT>/scripts/handoff.mjs" --summary-file "<Artifact Directory Path>/scratch/handoff_summary.md" [--template "<name or id>"]

@@ -12,5 +12,7 @@
   "handoffOnCompacted": true,
   "seamlessMode": false,
   "autoArchivePrevious": false,
+  "subagentMode": "codex_relay",
+  "skipSubagents": false,
   "modelOverrides": {}
 }

@@ -2,7 +2,7 @@
 
 [中文文档](README.zh-CN.md)
 
-A **standalone, zero-dependency** context monitor, dynamic auto-handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop & CLI).
+A **standalone, zero-dependency** context monitor, dynamic auto-handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop, `antigravity-ide`, and CLI `antigravity-cli`).
 
 **Project Goal**: Make **long-running autonomous task execution** in Antigravity reliable across **multi-million-token workflows (2M–3M+ cumulative tokens)**. Instead of letting Antigravity's opaque native compaction overwrite earlier context mid-run and derail multi-phase work, Auto Handoff turns long tasks into a clean, inspectable chain of continuation sessions (`<Title> (Part 2)` → `(Part 3)` → … in English, or `<Title> (续1)` → `(续2)` → … in Chinese) so unattended runs stay on track.
 
@@ -21,7 +21,8 @@ A **standalone, zero-dependency** context monitor, dynamic auto-handoff controll
 - **Zero External Dependencies**: Pure Node.js ESM (`>=20`, SQLite decoding via built-in `node:sqlite` on Node 22.5+, automatic `transcript.jsonl` fallback on older runtimes). No Python required, no `npm install`.
 - **Clean English / Chinese Isolation & One-Click Switching**:
   - Repository defaults to pure English (`"language": "en"`), keeping English and Chinese assets completely separated across static host manifests (`locales/en/` vs `locales/zh/`), built-in summary templates (`prompts/` vs `prompts/zh/`), Sidecar locale packs (`sidecars/handoff/locales/{en,zh}.json`), hook messages, MCP compact outputs, and continuation title conventions (`(Part 2)` → `(Part 3)` vs `(续1)` → `(续2)`).
-  - Switch anytime with the top-bar `ZH` / `EN` button in the side panel (automatically updates `config.json` and syncs `plugin.json`, `rules/AGENTS.md`, and `skills/handoff/SKILL.md`), or install directly in Chinese via `node scripts/install.mjs --lang zh`. Cross-language handoffs smoothly convert title numbering between `(Part N)` and `(续N)`.
+  - Switch anytime with the top-bar `ZH` / `EN` button in the side panel (automatically updates `~/.gemini/auto-handoff/config.json` and syncs `plugin.json`, `rules/AGENTS.md`, and `skills/handoff/SKILL.md`), or install directly in Chinese via `node scripts/install.mjs --lang zh`. Cross-language handoffs smoothly convert title numbering between `(Part N)` and `(续N)`.
+- **Decoupled User State & Multi-App Support**: User settings (`~/.gemini/auto-handoff/config.json`), runtime state (`~/.gemini/auto-handoff/state.json`), chains, digests, custom templates, FTS5 index, and model catalog all live outside the plugin install folder so upgrades never overwrite your data. Session discovery works across `antigravity` (Desktop), `antigravity-cli`, and `antigravity-ide`.
 - **Live Context Monitor Panel**: Includes a 100-dot 1% usage grid, 14-category breakdown, checkpoint status, context file list, CLI-compatible `Copy as text` report, live handoff watermark bar, lineage pill strip, and one-click `/handoff`.
 - **Zero-Lag Mid-Task & Turn-End Detection**:
   - **Live tail-step accounting**: `lib/context-report.mjs` counts newly completed `PLANNER_RESPONSE` and tool outputs written to SQLite after the last `gen_metadata` snapshot so `PreInvocation` detects crossings immediately after heavy tool calls.
@@ -52,7 +53,7 @@ A **standalone, zero-dependency** context monitor, dynamic auto-handoff controll
 git clone https://github.com/WintAsuka/antigravity-auto-handoff.git
 cd antigravity-auto-handoff
 
-# Copy into ~/.gemini/config/plugins/auto-handoff (default pure English; preserves existing config.json & user templates)
+# Copy into ~/.gemini/config/plugins/auto-handoff (default pure English; preserves ~/.gemini/auto-handoff/config.json, state.json & user templates)
 node scripts/install.mjs
 
 # Or install with Chinese UI, rules, skills, prompt templates, and (续N) continuation naming
@@ -64,9 +65,9 @@ node scripts/install.mjs --lang zh
 
 Restart Antigravity Desktop, enable **Auto Handoff** in Customizations, and open **Auto Handoff** in the right side pane (`AUX_PANE`).
 
-## Configuration (`config.json`)
+## Configuration (`~/.gemini/auto-handoff/config.json`)
 
-All settings can be edited visually in the side panel or directly in `config.json`:
+User settings are persisted in `~/.gemini/auto-handoff/config.json` and per-session trigger state in `~/.gemini/auto-handoff/state.json` (the plugin directory's `config.json` serves only as the initial default template / legacy fallback). All settings can be edited visually in the side panel or directly in `~/.gemini/auto-handoff/config.json`:
 
 | Field | Default | Description |
 |---|---|---|
@@ -83,22 +84,29 @@ All settings can be edited visually in the side panel or directly in `config.jso
 | `handoffOnCompacted` | `true` | Immediately trigger handoff if native compaction (`compacted=true`) is detected |
 | `seamlessMode` | `false` | Codex-style seamless mode: defaults to `codex-seamless` when global template is `default`, uses a compact invisible continuation frame, and keeps `(Part N)` / `(续N)` titles |
 | `autoArchivePrevious` | `false` | Archive the previous conversation via `UpdateConversation` only after creating the continuation session and recording chain links succeed |
+| `subagentMode` | `"codex_relay"` | Subagent context policy: `"codex_relay"` (default flat parent-mediated Codex relay in an isolated subagent sequence, never creating top-level chats), `"skip"` (ignore subagent sessions), or `"standard"` (same as main sessions) |
+| `skipSubagents` | `false` | Legacy boolean kept synchronized with `subagentMode === "skip"` |
 | `modelOverrides` | `{}` | Map of model ID/name pattern -> number (hard threshold, soft scaled) or `{ "soft": N, "hard": M }` |
 
 Environment overrides:
+- `AUTO_HANDOFF_DISABLE=1`: Disable Auto Handoff hook checks cleanly (fails open without triggering handoffs or blocking transcript reads).
+- `AUTO_HANDOFF_SUBAGENT_MODE`: Override `subagentMode` (`codex_relay`, `skip`, or `standard`).
+- `AUTO_HANDOFF_DATA_DIR`: Override the user state directory (defaults to `~/.gemini/auto-handoff`).
 - `AUTO_HANDOFF_THRESHOLD`: Force an explicit numeric token threshold (or `"soft-hard"` range like `"120000-150000"`).
 - `AUTO_HANDOFF_SOFT_THRESHOLD`: Optional explicit soft advisory token threshold when `AUTO_HANDOFF_THRESHOLD` is a single number.
-- `AUTO_HANDOFF_DRY_RUN=1`: Evaluate threshold without writing `.state.json`.
+- `AUTO_HANDOFF_DRY_RUN=1`: Evaluate threshold without writing `state.json`.
 
-## Testing
+## Testing & Contributing
 
 ```bash
 node tests/run-tests.mjs
 ```
 
+For contributors editing `locales/en/*`, run `npm run sync-locales` to keep root `plugin.json`, `rules/AGENTS.md`, and `skills/handoff/SKILL.md` byte-for-byte identical to `locales/en/*`.
+
 ## Credits & Attribution
 
-- The live context protobuf decoder (`lib/context-report.mjs`) and the Context Monitor panel layout (`sidecars/handoff/main.mjs`, `sidecars/handoff/index.html`) are ported to Node.js and adapted from **[antigravity-desktop-context](https://github.com/dimitr-io/antigravity-desktop-context)** by **Dimitrios Ioannidis** (MIT License).
+- The live context protobuf decoder (`lib/context-report.mjs`) and the Context Monitor panel layout (`sidecars/handoff/main.mjs`, `sidecars/handoff/handlers.mjs`, `sidecars/handoff/ui/*`) are ported to Node.js and adapted from **[antigravity-desktop-context](https://github.com/dimitr-io/antigravity-desktop-context)** by **Dimitrios Ioannidis** (MIT License).
 
 ## License
 

@@ -10,7 +10,7 @@ const TRANSCRIPT_PATH_RE =
   /(?:^|[\\/])(?:\.system_generated[\\/]logs[\\/])?transcript(?:_full)?\.jsonl$/i;
 const TRANSCRIPT_NAME_RE = /transcript(?:_full)?\.jsonl/i;
 const SHELL_READ_CMD_RE =
-  /\b(?:cat|get-content|gc|type|more|less|head|tail|import-csv|select-string|rg|grep|awk|sed|python|python3|py|node|jq|wc|cut|sort|uniq|nl|bat|xxd|od|strings|dd|base64|rev|tac|fold|fmt|column)\b|\[system\.io\.file\]/i;
+  /\b(?:cat|get-content|gc|type|more|less|head|tail|import-csv|select-string|rg|grep|findstr|awk|sed|python|python3|py|node|jq|wc|cut|sort|uniq|nl|bat|xxd|od|strings|dd|base64|rev|tac|fold|fmt|column|cp|copy|copy-item|cpi|mv|move-item|mi)\b|\[(?:system\.)?io\.file\]/i;
 const SHELL_REDIR_READ_RE =
   /(?:^|[;&|(\s])<\s*["']?[^\s"'|;&]*transcript(?:_full)?\.jsonl/i;
 const SAFE_TEST_RUN_RE =
@@ -54,12 +54,7 @@ function parseLineNum(val) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-export function isTranscriptTargetPath(rawPath) {
-  const cleaned = cleanString(rawPath)
-    .replace(/^file:\/\//i, "")
-    .replace(/#L\d+(?:-L\d+)?$/i, "");
-  if (!cleaned) return false;
-  const norm = cleaned.replace(/\\/g, "/");
+function matchesTranscriptNorm(norm) {
   if (
     (norm.startsWith(".system_generated/logs/") ||
       norm.includes("/.system_generated/logs/")) &&
@@ -69,6 +64,25 @@ export function isTranscriptTargetPath(rawPath) {
   }
   if (/\.gemini\/.+\/brain\/[^/]+\/(?:.+\/)?transcript(?:_full)?\.jsonl$/i.test(norm)) {
     return true;
+  }
+  return false;
+}
+
+export function isTranscriptTargetPath(rawPath, cwd = "") {
+  const cleaned = cleanString(rawPath)
+    .replace(/^file:\/\//i, "")
+    .replace(/#L\d+(?:-L\d+)?$/i, "");
+  if (!cleaned) return false;
+  const norm = cleaned.replace(/\\/g, "/");
+  if (matchesTranscriptNorm(norm)) {
+    return true;
+  }
+  const cleanCwd = cleanString(cwd);
+  if (cleanCwd && !path.isAbsolute(cleaned)) {
+    const resolved = path.resolve(cleanCwd, cleaned).replace(/\\/g, "/");
+    if (matchesTranscriptNorm(resolved)) {
+      return true;
+    }
   }
   return false;
 }
@@ -100,7 +114,7 @@ export function inspectToolCall(payload = {}, options = {}) {
       args.FilePath ||
       args.AbsolutePath ||
       "";
-    if (!isTranscriptTargetPath(rawPath)) {
+    if (!isTranscriptTargetPath(rawPath, payload.cwd || "")) {
       return { decision: "allow" };
     }
 

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeLanguage } from "../lib/config.mjs";
+import { normalizeConfig, normalizeLanguage } from "../lib/config.mjs";
+import { writeJsonAtomic } from "../lib/file-lock.mjs";
 import { syncStaticLocaleFiles } from "../lib/i18n.mjs";
 import { isMainEntry } from "../lib/paths.mjs";
 
@@ -74,9 +75,23 @@ function copyFilteredDir(srcDir, destDir) {
   }
 }
 
+function readJsonObjIfExists(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function installPlugin({
   sourceRoot = SOURCE_ROOT,
   targetDir,
+  userConfigPath = "",
+  env = process.env,
   link = false,
   force = false,
   dryRun = false,
@@ -91,24 +106,88 @@ export function installPlugin({
     return { action: "uninstall", targetDir, existed, dryRun };
   }
 
-  const explicitLang = String(lang || "").trim();
+  const geminiDir =
+    String(env?.ANTIGRAVITY_GEMINI_DIR || "").trim() ||
+    path.join(os.homedir(), ".gemini");
+  const stdPluginDir = path.resolve(
+    path.join(geminiDir, "config", "plugins", "auto-handoff")
+  );
+  const resolvedTargetDir = path.resolve(targetDir);
+  const explicitUserConfig = String(userConfigPath || "").trim();
+  const useUserStateConfig = Boolean(
+    explicitUserConfig || resolvedTargetDir === stdPluginDir
+  );
+
   const configSrc = path.join(sourceRoot, "config.json");
   const configDest = path.join(targetDir, "config.json");
-  let existingCfg = null;
-  if (fs.existsSync(configDest)) {
-    try {
-      existingCfg = JSON.parse(fs.readFileSync(configDest, "utf8"));
-    } catch {
-      existingCfg = null;
-    }
+  const resolvedConfigPath = useUserStateConfig
+    ? path.resolve(
+        explicitUserConfig || path.join(geminiDir, "auto-handoff", "config.json")
+      )
+    : configDest;
+
+  let targetIsSymlink = false;
+  try {
+    targetIsSymlink = fs.lstatSync(targetDir).isSymbolicLink();
+  } catch {
+    targetIsSymlink = false;
   }
+
+  const existingUserCfg = useUserStateConfig
+    ? readJsonObjIfExists(resolvedConfigPath)
+    : null;
+  const legacyDestCfg =
+    !targetIsSymlink && path.resolve(configDest) !== path.resolve(resolvedConfigPath)
+      ? readJsonObjIfExists(configDest)
+      : null;
+  const existingCfg = useUserStateConfig
+    ? existingUserCfg || legacyDestCfg
+    : readJsonObjIfExists(configDest);
+
+  const explicitLang = String(lang || "").trim();
   const effectiveLang = explicitLang
     ? normalizeLanguage(explicitLang)
     : existingCfg?.language
       ? normalizeLanguage(existingCfg.language)
       : "en";
 
+  const persistUserConfig = () => {
+    if (!useUserStateConfig) return "";
+    if (force || !fs.existsSync(resolvedConfigPath)) {
+      if (!force && legacyDestCfg) {
+        const migrated = normalizeConfig({
+          ...legacyDestCfg,
+          ...(explicitLang ? { language: effectiveLang } : {}),
+        });
+        if (!dryRun) {
+          writeJsonAtomic(resolvedConfigPath, migrated);
+        }
+        return "migrated";
+      }
+      const baseCfg = normalizeConfig(readJsonObjIfExists(configSrc) || {});
+      baseCfg.language = effectiveLang;
+      if (!dryRun) {
+        writeJsonAtomic(resolvedConfigPath, baseCfg);
+      }
+      return "written";
+    }
+    if (explicitLang) {
+      const updated = normalizeConfig({
+        ...(existingUserCfg || {}),
+        language: effectiveLang,
+      });
+      if (!dryRun) {
+        writeJsonAtomic(resolvedConfigPath, updated);
+      }
+      return "language";
+    }
+    return "";
+  };
+
   if (link) {
+    if (useUserStateConfig) {
+      persistUserConfig();
+    }
     if (!dryRun) {
       fs.mkdirSync(path.dirname(targetDir), { recursive: true });
       if (pathExistsOrSymlink(targetDir)) {
@@ -117,8 +196,18 @@ export function installPlugin({
       const linkType = process.platform === "win32" ? "junction" : "dir";
       fs.symlinkSync(sourceRoot, targetDir, linkType);
     }
-    return { action: "link", sourceRoot, targetDir, language: effectiveLang, dryRun };
+    return {
+      action: "link",
+      sourceRoot,
+      targetDir,
+      configPath: resolvedConfigPath,
+      language: effectiveLang,
+      dryRun,
+    };
   }
+
+  // Migrate/persist user config before modifying targetDir
+  const userCfgAction = persistUserConfig();
 
   const copied = [];
   if (!dryRun) {
@@ -150,23 +239,26 @@ export function installPlugin({
     }
   }
 
-  // Preserve user config.json unless --force; update language when explicitly requested
-  if (fs.existsSync(configSrc) && (force || !fs.existsSync(configDest))) {
+  if (useUserStateConfig) {
+    if (fs.existsSync(configSrc)) {
+      if (!dryRun) fs.copyFileSync(configSrc, configDest);
+      copied.push("config.json");
+    }
+    if (userCfgAction) {
+      copied.push(`user-config (${userCfgAction})`);
+    }
+  } else if (fs.existsSync(configSrc) && (force || !fs.existsSync(configDest))) {
+    // Preserve isolated target config.json unless --force; update language when explicitly requested
     if (!dryRun) {
-      let baseCfg = {};
-      try {
-        baseCfg = JSON.parse(fs.readFileSync(configSrc, "utf8"));
-      } catch {
-        baseCfg = {};
-      }
+      const baseCfg = readJsonObjIfExists(configSrc) || {};
       baseCfg.language = effectiveLang;
-      fs.writeFileSync(configDest, JSON.stringify(baseCfg, null, 2) + "\n", "utf8");
+      writeJsonAtomic(configDest, baseCfg);
     }
     copied.push("config.json");
   } else if (explicitLang && fs.existsSync(configDest)) {
     if (!dryRun) {
       const updated = { ...(existingCfg || {}), language: effectiveLang };
-      fs.writeFileSync(configDest, JSON.stringify(updated, null, 2) + "\n", "utf8");
+      writeJsonAtomic(configDest, updated);
     }
     copied.push("config.json (language)");
   }
@@ -198,13 +290,14 @@ export function installPlugin({
   }
 
   if (!dryRun) {
-    syncStaticLocaleFiles(targetDir, effectiveLang);
+    syncStaticLocaleFiles(targetDir, effectiveLang, { allowGitRepo: false });
   }
 
   return {
     action: "copy",
     sourceRoot,
     targetDir,
+    configPath: resolvedConfigPath,
     language: effectiveLang,
     copied,
     dryRun,

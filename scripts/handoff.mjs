@@ -5,11 +5,13 @@ import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import {
+  getLegacyStatePath,
   getStatePath,
   findTranscriptPaths,
   getDigestPath,
   isMainEntry,
 } from "../lib/paths.mjs";
+import { updateJsonLocked } from "../lib/file-lock.mjs";
 import { normalizeLanguage, readConfig } from "../lib/config.mjs";
 import { generateContextReport } from "../lib/context-report.mjs";
 import { getChainForConversation, recordHandoffLink } from "../lib/chains.mjs";
@@ -333,36 +335,33 @@ export async function archivePreviousConversation({
   }
 }
 
-function readJsonSafe(filePath, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return fallback;
-  }
-}
-
 function recordHandoffChain({ oldId, newId, absSummaryPath, origTitle, newTitle }) {
-  const statePath = getStatePath();
-  const state = readJsonSafe(statePath, {});
   const now = new Date().toISOString();
-
-  state[oldId] = {
-    ...(state[oldId] || {}),
-    title: origTitle,
-    handoffAt: now,
-    nextConversationId: newId,
-    summaryPath: absSummaryPath,
-  };
-  state[newId] = {
-    ...(state[newId] || {}),
-    title: newTitle,
-    parentConversationId: oldId,
-    parentSummaryPath: absSummaryPath,
-    createdFromHandoffAt: now,
-  };
-
   try {
-    fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n", "utf8");
+    updateJsonLocked(
+      getStatePath(),
+      (state) => {
+        const next =
+          state && typeof state === "object" && !Array.isArray(state) ? state : {};
+        next[oldId] = {
+          ...(next[oldId] || {}),
+          title: origTitle,
+          handoffAt: now,
+          nextConversationId: newId,
+          summaryPath: absSummaryPath,
+        };
+        next[newId] = {
+          ...(next[newId] || {}),
+          title: newTitle,
+          parentConversationId: oldId,
+          parentSummaryPath: absSummaryPath,
+          createdFromHandoffAt: now,
+        };
+        return next;
+      },
+      {},
+      { seedFromPath: getLegacyStatePath() }
+    );
   } catch {
     // Non-fatal
   }
@@ -674,6 +673,7 @@ Options:
 
   let createResp;
   let modelInherited = false;
+  let modelFallbackError = null;
   if (targetModel) {
     try {
       createResp = await callConversationService(
@@ -683,7 +683,8 @@ Options:
         { ...baseBody, model: targetModel }
       );
       modelInherited = true;
-    } catch {
+    } catch (err) {
+      modelFallbackError = err?.message || String(err);
       createResp = await callConversationService(
         baseUrl,
         csrfToken,
@@ -752,12 +753,15 @@ Options:
   }
 
   let previousArchived = false;
+  let archiveError = null;
   if (effectiveArchivePrevious) {
-    previousArchived = await archivePreviousConversation({
+    const archRes = await archivePreviousConversation({
       baseUrl,
       csrfToken,
       conversationId: currentId,
     });
+    previousArchived = Boolean(archRes?.archived);
+    archiveError = archRes?.archived ? null : archRes?.error || "Unknown archive error";
   }
 
   console.log(
@@ -768,12 +772,14 @@ Options:
       seamlessMode: effectiveSeamless,
       autoArchivePrevious: effectiveArchivePrevious,
       previousArchived,
+      archiveError,
       oldConversationId: currentId,
       newConversationId,
       originalTitle: origTitle,
       newTitle,
       model: modelInherited ? targetModel : "default",
       modelInherited,
+      modelFallbackError,
       template: {
         id: activePrompt.id,
         name: activePrompt.name,

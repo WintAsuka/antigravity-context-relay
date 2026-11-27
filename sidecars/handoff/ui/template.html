@@ -1,0 +1,331 @@
+<!doctype html>
+<!--
+  Auto Handoff & Context Sidecar Panel
+  Context monitor grid, category breakdown, and file list UI derived in part from
+  antigravity-desktop-context (https://github.com/dimitr-io/antigravity-desktop-context),
+  Copyright (c) 2026 Dimitrios Ioannidis, licensed under the MIT License.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Handoff</title>
+<script src="/preload.js"></script>
+<style>
+/*__AUTO_HANDOFF_STYLES__*/
+</style>
+</head>
+<body>
+<main>
+  <header class="topbar">
+    <div class="top">
+      <div class="model">
+        <span class="live" id="live-dot" data-i18n-title="topbar.waitConnect" title="Waiting for connection"></span>
+        <span class="model-label" id="model-name">Auto Handoff</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-lang-toggle" class="lang-btn" data-i18n="topbar.langSwitchBtn" data-i18n-title="topbar.langSwitchTitle" title="Switch interface &amp; handoff language">EN/ZH</button>
+        <button id="btn-copy" data-i18n="topbar.copyBtn" data-i18n-title="topbar.copyBtnTitle" title="Copy CLI-style context report" disabled>Copy as text</button>
+        <button id="btn-handoff" class="btn-primary" data-i18n="topbar.handoffBtn" data-i18n-title="topbar.handoffBtnTitle" title="Send /handoff to generate a summary and open a continuation chat" disabled>Handoff (/handoff)</button>
+      </div>
+    </div>
+
+    <div id="handoff-confirm" class="confirm-bar hidden">
+      <span data-i18n-html="confirm.handoffHtml">Send <code>/handoff</code> to this conversation to generate a structured summary and spawn a continuation session?</span>
+      <div class="confirm-actions">
+        <button id="btn-handoff-no" data-i18n="confirm.cancel">Cancel</button>
+        <button id="btn-handoff-yes" class="btn-primary" data-i18n="confirm.send">Confirm</button>
+      </div>
+    </div>
+    <div id="handoff-banner" class="handoff-banner hidden"></div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="monitor" data-i18n="tabs.monitor">Context Monitor</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="history" data-i18n="tabs.history">Chain History</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="settings" data-i18n="tabs.settings">Settings</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="prompt" data-i18n="tabs.prompt">Templates</button>
+    </div>
+  </header>
+
+  <!-- Tab 1: Monitor (updated on 3s poll) -->
+  <div id="tab-monitor" class="tab-panel">
+    <p class="empty" data-i18n="monitor.loading">Loading…</p>
+  </div>
+
+  <!-- Tab 2: History Chain & Slicer (never wiped by 3s poll) -->
+  <div id="tab-history" class="tab-panel hidden">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <span class="field-label" style="margin:0" data-i18n="history.registryTitle">Persisted Handoff Chains (chains.json)</span>
+      <button type="button" id="btn-refresh-chains" class="mini-btn" data-i18n="history.refreshBtn">Refresh</button>
+    </div>
+    <div id="chains-list"><p class="dim" style="font-size:12px" data-i18n="history.loadingChains">Loading handoff chains…</p></div>
+
+    <section>
+      <h2><span data-i18n="history.searchSectionTitle">History Search &amp; Timeline</span> <span class="hint">FTS5 · timeline · slice</span></h2>
+      <div class="field">
+        <label class="field-label" for="hist-target" data-i18n="history.targetLabel">Target Session / Scope</label>
+        <select id="hist-target"></select>
+      </div>
+      <div class="filter-grid">
+        <div>
+          <label class="field-label" for="hist-search-scope" data-i18n="history.searchContentLabel">Search Content</label>
+          <select id="hist-search-scope">
+            <option value="all" selected data-i18n="history.scopeAll">Digests + Transcripts</option>
+            <option value="digests" data-i18n="history.scopeDigests">Digests &amp; Summaries Only</option>
+            <option value="transcript" data-i18n="history.scopeTranscript">Transcripts Only</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="hist-types" data-i18n="history.typesLabel">Step Filter</label>
+          <select id="hist-types">
+            <option value="" selected data-i18n="history.typeAll">All Types</option>
+            <option value="chat_only" data-i18n="history.typeChatOnly">Chat Only (Skip Tools)</option>
+            <option value="USER_INPUT" data-i18n="history.typeUser">User Inputs Only</option>
+            <option value="PLANNER_RESPONSE" data-i18n="history.typePlanner">Assistant Replies Only</option>
+            <option value="ERROR_MESSAGE" data-i18n="history.typeError">Errors Only</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="hist-order" data-i18n="history.orderLabel">Sort Order</label>
+          <select id="hist-order">
+            <option value="relevance" selected data-i18n="history.orderRelevance">Relevance First</option>
+            <option value="newest" data-i18n="history.orderNewest">Newest First</option>
+            <option value="oldest" data-i18n="history.orderOldest">Oldest First</option>
+          </select>
+        </div>
+      </div>
+      <div class="search-row">
+        <input id="hist-query" type="text" data-i18n-placeholder="history.queryPlaceholder" placeholder="Keywords (AND) or substring search…">
+        <button type="button" id="btn-hist-search" class="btn-primary" data-i18n="history.searchBtn">Search</button>
+      </div>
+      <div class="actions-bar" style="margin:0 0 8px">
+        <button type="button" id="btn-hist-chain-digests" class="mini-btn" data-i18n="history.chainDigestsBtn">Chain Digests</button>
+        <button type="button" id="btn-hist-turns" class="mini-btn" data-i18n="history.turnsBtn">Turn Skeleton</button>
+        <button type="button" id="btn-hist-digest" class="mini-btn" data-i18n="history.digestBtn">Session Digest</button>
+      </div>
+      <div id="hist-search-status" class="status-msg" style="margin-bottom:6px"></div>
+      <div id="hist-matches"></div>
+
+      <div class="slice-grid">
+        <div>
+          <label class="field-label" for="hist-start" data-i18n="history.startLine">Start Line</label>
+          <input id="hist-start" type="number" min="1" value="1">
+        </div>
+        <div>
+          <label class="field-label" for="hist-end" data-i18n="history.endLine">End Line</label>
+          <input id="hist-end" type="number" min="1" value="15">
+        </div>
+        <div>
+          <label class="field-label" for="hist-maxchars" data-i18n="history.maxChars">Max Chars</label>
+          <input id="hist-maxchars" type="number" min="200" max="12000" step="200" value="4000">
+        </div>
+      </div>
+      <div class="actions-bar" style="margin:0 0 8px">
+        <select id="hist-include-tools" class="inline-select" data-i18n-title="history.includeToolsTitle" title="Tool step display mode">
+          <option value="summary" selected data-i18n="history.toolsSummary">Tools: 1-line summary (recommended)</option>
+          <option value="none" data-i18n="history.toolsNone">Tools: skip</option>
+          <option value="full" data-i18n="history.toolsFull">Tools: full details</option>
+        </select>
+        <button type="button" id="btn-hist-slice" data-i18n="history.sliceBtn">Safe Slice</button>
+        <button type="button" id="btn-hist-next" class="hidden" data-i18n="history.nextBtn">Next Page</button>
+        <span id="hist-slice-status" class="status-msg"></span>
+      </div>
+      <div id="hist-slice-out" class="slice-output hidden"></div>
+    </section>
+  </div>
+
+  <!-- Tab 3: Settings (never wiped by 3s poll) -->
+  <div id="tab-settings" class="tab-panel hidden">
+    <div class="field">
+      <label class="field-label" for="cfg-threshold-mode" data-i18n="settings.calcModeLabel">Threshold Calculation Mode</label>
+      <select id="cfg-threshold-mode">
+        <option value="budget_ratio" data-i18n="settings.modeBudgetRatio">% of Request Budget (budget_ratio)</option>
+        <option value="limit_ratio" data-i18n="settings.modeLimitRatio">% of Context Window (limit_ratio)</option>
+        <option value="fixed" data-i18n="settings.modeFixed">Fixed Token Threshold (fixed)</option>
+      </select>
+    </div>
+
+    <div class="field" id="cfg-ratio-group">
+      <label class="field-label" data-i18n="settings.ratioGroupLabel">Trigger Zone Ratio (Soft 15%–95% → Hard 20%–95%)</label>
+      <div class="dual-row">
+        <div class="slider-row">
+          <span class="slider-tag soft" data-i18n="settings.softTag">Soft</span>
+          <input id="cfg-soft-ratio-range" type="range" min="15" max="95" step="1" value="80">
+          <input id="cfg-soft-ratio-num" type="number" min="15" max="95" step="1" value="80">
+          <span class="dim">%</span>
+        </div>
+        <div class="slider-row">
+          <span class="slider-tag hard" data-i18n="settings.hardTag">Hard</span>
+          <input id="cfg-ratio-range" type="range" min="20" max="95" step="1" value="90">
+          <input id="cfg-ratio-num" type="number" min="20" max="95" step="1" value="90">
+          <span class="dim">%</span>
+        </div>
+      </div>
+      <div class="field-hint" id="cfg-ratio-hint" data-i18n="settings.ratioHintDefault">Soft zone lets the model wrap up cleanly; set Soft = Hard for single-point mode</div>
+      <div class="chips" id="cfg-ratio-chips">
+        <button type="button" class="chip" data-soft="65" data-hard="75" data-i18n="settings.chip65_75">65%–75%</button>
+        <button type="button" class="chip" data-soft="75" data-hard="85" data-i18n="settings.chip75_85">75%–85%</button>
+        <button type="button" class="chip" data-soft="80" data-hard="90" data-i18n="settings.chip80_90">80%–90% (Rec)</button>
+        <button type="button" class="chip" data-soft="75" data-hard="75" data-i18n="settings.chip75_single">75% Single</button>
+      </div>
+    </div>
+
+    <div class="field hidden" id="cfg-fixed-group">
+      <label class="field-label" data-i18n="settings.fixedGroupLabel">Fixed Trigger Zone (Soft 30k–950k → Hard 50k–950k tokens)</label>
+      <div class="dual-row">
+        <div class="slider-row">
+          <span class="slider-tag soft" data-i18n="settings.softTag">Soft</span>
+          <input id="cfg-fixed-soft-range" type="range" min="30000" max="950000" step="5000" value="160000">
+          <input id="cfg-fixed-soft-num" type="number" min="30000" max="950000" step="1000" value="160000">
+        </div>
+        <div class="slider-row">
+          <span class="slider-tag hard" data-i18n="settings.hardTag">Hard</span>
+          <input id="cfg-fixed-range" type="range" min="50000" max="950000" step="5000" value="200000">
+          <input id="cfg-fixed-num" type="number" min="50000" max="950000" step="1000" value="200000">
+        </div>
+      </div>
+      <div class="field-hint" id="cfg-fixed-hint">Soft ≈ 160.0k · Hard ≈ 200.0k tokens</div>
+    </div>
+
+    <div class="preview-box" id="settings-preview" data-i18n="settings.previewLoading">Estimated trigger for active model: loading…</div>
+
+    <div class="field">
+      <span class="field-label" data-i18n="settings.handoffModeLabel">Handoff Execution Mode</span>
+      <div class="radio-group">
+        <label class="radio-card">
+          <input type="radio" name="cfg-mode" value="continue" checked>
+          <span>
+            <span class="radio-title" data-i18n="settings.modeContinueTitle">Auto-summarize &amp; open continuation (continue · default)</span>
+            <span class="radio-desc" data-i18n="settings.modeContinueDesc">Writes a structured summary and creates a continuation session automatically</span>
+          </span>
+        </label>
+        <label class="radio-card">
+          <input type="radio" name="cfg-mode" value="remind_only">
+          <span>
+            <span class="radio-title" data-i18n="settings.modeRemindTitle">Remind only (remind_only)</span>
+            <span class="radio-desc" data-i18n="settings.modeRemindDesc">Shows threshold notices without auto-creating a new conversation</span>
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="toggle-row">
+        <input type="checkbox" id="cfg-handoff-compacted" checked>
+        <span data-i18n="settings.compactedToggle">Trigger immediate handoff fallback if native compaction (compacted) occurs</span>
+      </label>
+    </div>
+
+    <div class="field">
+      <label class="toggle-row">
+        <input type="checkbox" id="cfg-seamless-mode">
+        <span data-i18n="settings.seamlessToggle">Codex-style seamless mode (fast brief, invisible continuation; keeps (Part N) titles)</span>
+      </label>
+      <div class="field-hint" data-i18n="settings.seamlessHint">Uses the compact codex-seamless preset by default when global template is Default, omits verbose handoff callouts, and preserves (Part N) continuation titles.</div>
+    </div>
+
+    <div class="field">
+      <label class="toggle-row">
+        <input type="checkbox" id="cfg-auto-archive-prev">
+        <span data-i18n="settings.autoArchiveToggle">Auto-archive previous conversation after handoff</span>
+      </label>
+      <div class="field-hint" data-i18n="settings.autoArchiveHint">Calls UpdateConversation to archive the old session only after the continuation session and chain links succeed.</div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="cfg-subagent-mode" data-i18n="settings.subagentModeLabel">Subagent Context Policy (subagentMode)</label>
+      <select id="cfg-subagent-mode">
+        <option value="codex_relay" data-i18n="settings.subagentModeRelay">Codex-style flat relay (recommended default)</option>
+        <option value="skip" data-i18n="settings.subagentModeSkip">Skip subagent checks completely</option>
+        <option value="standard" data-i18n="settings.subagentModeStandard">Standard handoff (same as main session)</option>
+      </select>
+      <div class="field-hint" data-i18n="settings.subagentModeHint">In Codex relay mode, subagents emit a concise working-memory packet to the parent session for sibling handoff in an isolated subagent chain without polluting the main chat list.</div>
+    </div>
+
+    <details class="advanced">
+      <summary data-i18n="settings.advancedSummary">Advanced</summary>
+      <div class="field">
+        <label class="field-label" for="cfg-retrigger" data-i18n="settings.retriggerLabel">Retrigger Delta (retriggerDeltaTokens)</label>
+        <input id="cfg-retrigger" type="number" min="1000" step="1000" value="30000">
+        <div class="field-hint" data-i18n="settings.retriggerHint">Additional tokens required before re-triggering hard takeover in the same session</div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="cfg-min-threshold" data-i18n="settings.minThresholdLabel">Minimum Threshold Floor (minThresholdTokens)</label>
+        <input id="cfg-min-threshold" type="number" min="10000" step="5000" value="80000">
+      </div>
+      <div class="field">
+        <label class="field-label" for="cfg-fallback" data-i18n="settings.fallbackLabel">Unknown Budget Fallback (fallbackThresholdTokens)</label>
+        <input id="cfg-fallback" type="number" min="10000" step="5000" value="200000">
+      </div>
+      <div class="field" style="margin-bottom:4px">
+        <label class="field-label" for="cfg-overrides" data-i18n="settings.overridesLabel">Per-Model Overrides (modelOverrides JSON)</label>
+        <textarea id="cfg-overrides" class="code-area" rows="4" spellcheck="false" placeholder="{}"></textarea>
+        <div class="field-hint" data-i18n="settings.overridesHint">Accepts single number or range object: {"claude-sonnet": {"soft": 160000, "hard": 200000}}</div>
+      </div>
+    </details>
+
+    <div class="actions-bar">
+      <button id="btn-save-config" class="btn-primary" data-i18n="settings.saveBtn">Save Settings</button>
+      <span id="cfg-status" class="status-msg"></span>
+    </div>
+  </div>
+
+  <!-- Tab 4: Prompt Editor (never wiped by 3s poll) -->
+  <div id="tab-prompt" class="tab-panel hidden">
+    <div class="prompt-scope-card">
+      <div class="field" style="margin-bottom:0">
+        <div class="prompt-head" style="margin-bottom:4px">
+          <label class="field-label" for="prompt-conv-select" style="margin:0" data-i18n="prompt.convChainLabel">Chain Summary Template</label>
+          <span class="badge" id="prompt-conv-scope" data-i18n="prompt.loading">Loading…</span>
+        </div>
+        <select id="prompt-conv-select"></select>
+        <div class="field-hint" id="prompt-conv-hint" data-i18n="prompt.convHintDefault">Once bound, subsequent continuation sessions inherit this template automatically.</div>
+      </div>
+
+      <div class="field" style="margin-bottom:0">
+        <label class="field-label" for="prompt-global-select" style="margin-bottom:4px" data-i18n="prompt.globalLabel">Global Default Template</label>
+        <select id="prompt-global-select"></select>
+      </div>
+    </div>
+
+    <div class="field" style="margin-bottom:8px">
+      <div class="prompt-head" style="margin-bottom:4px">
+        <label class="field-label" for="prompt-edit-select" style="margin:0" data-i18n="prompt.libraryLabel">Template Library &amp; Editor</label>
+        <span class="badge" id="prompt-badge" data-i18n="prompt.loading">Loading…</span>
+      </div>
+      <div class="prompt-row">
+        <select id="prompt-edit-select"></select>
+        <button type="button" id="btn-clone-prompt" class="mini-btn" data-i18n="prompt.cloneBtn" data-i18n-title="prompt.cloneBtnTitle" title="Create an editable custom copy based on this template">+ Clone New</button>
+        <button type="button" id="btn-delete-prompt" class="mini-btn btn-danger" data-i18n="prompt.deleteBtn" data-i18n-title="prompt.deleteBtnTitle" title="Delete this custom template" disabled>Delete</button>
+      </div>
+      <div class="field-hint" id="prompt-path-hint"></div>
+    </div>
+
+    <div class="prompt-meta-grid">
+      <div>
+        <label class="field-label" for="prompt-name-input" data-i18n="prompt.nameLabel">Template Name</label>
+        <input id="prompt-name-input" type="text" data-i18n-placeholder="prompt.namePlaceholder" placeholder="e.g. Paper Survey / Refactoring">
+      </div>
+      <div>
+        <label class="field-label" for="prompt-desc-input" data-i18n="prompt.descLabel">Scenario Description</label>
+        <input id="prompt-desc-input" type="text" data-i18n-placeholder="prompt.descPlaceholder" placeholder="Optional short note">
+      </div>
+    </div>
+
+    <textarea id="prompt-editor" class="code-area" rows="13" spellcheck="false" data-i18n-placeholder="prompt.editorPlaceholder" placeholder="Loading summary template…"></textarea>
+    <div class="actions-bar">
+      <button id="btn-save-prompt" class="btn-primary" data-i18n="prompt.saveBtn">Save Template</button>
+      <button id="btn-apply-conv" type="button" data-i18n="prompt.applyConvBtn">Use for This Chain</button>
+      <button id="btn-apply-global" type="button" data-i18n="prompt.applyGlobalBtn">Set as Global Default</button>
+      <button id="btn-reset-prompt" class="btn-danger" type="button" data-i18n="prompt.resetBtn">Reset to Built-in</button>
+      <span id="prompt-status" class="status-msg"></span>
+    </div>
+  </div>
+</main>
+
+<script>
+/*__AUTO_HANDOFF_I18N_BOOTSTRAP__*/
+/*__AUTO_HANDOFF_SCRIPTS__*/
+</script>
+</body>
+</html>
