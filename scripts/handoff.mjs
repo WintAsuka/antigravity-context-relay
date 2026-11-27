@@ -18,6 +18,8 @@ import { getChainForConversation, recordHandoffLink } from "../lib/chains.mjs";
 import {
   buildEpisodeDigestDocument,
   extractObjectiveSkeleton,
+  extractRecentUserMessages,
+  formatRecentUserMessagesSection,
   splitSummaryAndDigest,
 } from "../lib/digest.mjs";
 import { syncIndexForNodes } from "../lib/history-index.mjs";
@@ -82,11 +84,13 @@ export function buildHandoffPrompt({
   seamlessMode = false,
   templateId = "",
   language = "en",
+  recentUserMessages = null,
 }) {
   const lang = normalizeLanguage(language);
   const isSeamless = Boolean(seamlessMode || templateId === "codex-seamless");
 
   if (isSeamless) {
+    const recentSection = formatRecentUserMessagesSection(recentUserMessages, lang);
     if (lang === "zh") {
       const lines = [
         `<!-- AUTO_HANDOFF_SEAMLESS prev=${currentId} transcript=${transcriptPath} summary=${absSummaryPath} -->`,
@@ -102,6 +106,9 @@ export function buildHandoffPrompt({
         );
       }
       lines.push("", summaryContent);
+      if (recentSection) {
+        lines.push("", recentSection);
+      }
       return lines.join("\n");
     }
 
@@ -119,6 +126,9 @@ export function buildHandoffPrompt({
       );
     }
     lines.push("", summaryContent);
+    if (recentSection) {
+      lines.push("", recentSection);
+    }
     return lines.join("\n");
   }
 
@@ -644,6 +654,20 @@ Options:
     }
   }
 
+  const envRecent = process.env.AUTO_HANDOFF_RECENT_USER_CHARS;
+  const recentBudget =
+    envRecent !== undefined &&
+    envRecent !== "" &&
+    Number.isFinite(Number(envRecent))
+      ? Math.max(0, Math.floor(Number(envRecent)))
+      : 5000;
+  const recentUserMessages =
+    effectiveSeamless && sourceTranscriptPath && recentBudget > 0
+      ? await extractRecentUserMessages(sourceTranscriptPath, {
+          maxChars: recentBudget,
+        })
+      : null;
+
   const handoffPrompt = buildHandoffPrompt({
     origTitle,
     currentId,
@@ -658,6 +682,7 @@ Options:
     seamlessMode: effectiveSeamless,
     templateId: activePrompt.id,
     language: effectiveLang,
+    recentUserMessages,
   });
 
   const baseBody = {
@@ -789,6 +814,7 @@ Options:
       summaryPath: absSummaryPath,
       digestPath,
       hasModelDigest: Boolean(modelDigestText),
+      recentUserMessagesIncluded: recentUserMessages?.messages?.length || 0,
       link: `[${newTitle}](conversation://${newConversationId})`,
     })
   );

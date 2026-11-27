@@ -869,6 +869,94 @@ export async function testHistoryIndexV2AndSeamlessLineage() {
           });
           assert.equal(toolSkipped.totalMatches, 0);
         }
+
+        // 3) L1 handoff seed demotion + multi-term OR fallback (works on both SQLite and stream fallback)
+        const rankConvId = "ffff1111-2222-3333-4444-555555555555";
+        const rankTr = path.join(
+          fakeGemini,
+          "antigravity",
+          "brain",
+          rankConvId,
+          ".system_generated",
+          "logs",
+          "transcript.jsonl"
+        );
+        fs.mkdirSync(path.dirname(rankTr), { recursive: true });
+        fs.writeFileSync(
+          rankTr,
+          [
+            JSON.stringify({
+              step_index: 0,
+              type: "USER_INPUT",
+              content:
+                "<!-- AUTO_HANDOFF_SEAMLESS prev=00000000-0000-0000-0000-000000000000 -->\n[SEAMLESS_CONTINUATION_DIRECTIVES]\nSEED_RANK_NEEDLE ALPHA_TERM",
+            }),
+            JSON.stringify({
+              step_index: 1,
+              type: "PLANNER_RESPONSE",
+              content: "SEED_RANK_NEEDLE planner discussion BETA_TERM",
+            }),
+            JSON.stringify({
+              step_index: 2,
+              type: "USER_INPUT",
+              content: "SEED_RANK_NEEDLE genuine user ask ALPHA_TERM BETA_TERM",
+            }),
+            JSON.stringify({
+              step_index: 3,
+              type: "USER_INPUT",
+              content: "Single partial match GAMMA_TERM only",
+            }),
+          ].join("\n") + "\n",
+          "utf8"
+        );
+        const rankNode = {
+          conversationId: rankConvId,
+          url: `conversation://${rankConvId}`,
+          title: "Ranking & OR Fallback",
+          generation: 1,
+          transcriptPath: rankTr,
+          transcriptExists: true,
+        };
+        const rankDbPath = getHistoryIndexPath();
+
+        // L1 seed USER_INPUT ranks below genuine USER_INPUT (L3) and PLANNER_RESPONSE (L2)
+        const seedDemoteRes = await searchIndexedNodes({
+          nodes: [rankNode],
+          query: "SEED_RANK_NEEDLE",
+          scope: "transcript",
+          dbPath: rankDbPath,
+        });
+        assert.equal(seedDemoteRes.matchMode, "and");
+        assert.equal(seedDemoteRes.totalMatches, 3);
+        assert.equal(seedDemoteRes.matches[0].line, 3);
+        assert.equal(seedDemoteRes.matches[1].line, 2);
+        assert.equal(seedDemoteRes.matches[2].line, 1);
+
+        // Strict AND query with hits returns matchMode === "and"
+        const strictAndRes = await searchIndexedNodes({
+          nodes: [rankNode],
+          query: "ALPHA_TERM BETA_TERM",
+          scope: "transcript",
+          dbPath: rankDbPath,
+        });
+        assert.equal(strictAndRes.matchMode, "and");
+        assert.equal(strictAndRes.totalMatches, 1);
+        assert.equal(strictAndRes.matches[0].line, 3);
+
+        // Multi-term query with 0 strict-AND hits falls back to OR, ranking 2-term hit above 1-term hit
+        const orFallbackRes = await searchIndexedNodes({
+          nodes: [rankNode],
+          query: "ALPHA_TERM BETA_TERM GAMMA_TERM",
+          scope: "transcript",
+          dbPath: rankDbPath,
+        });
+        assert.equal(orFallbackRes.matchMode, "or_fallback");
+        assert.ok(orFallbackRes.totalMatches >= 3);
+        assert.equal(orFallbackRes.matches[0].line, 3); // 2 terms + genuine USER_INPUT
+        const compactEn = formatCompactSearchText(orFallbackRes, 5500, "en");
+        const compactZh = formatCompactSearchText(orFallbackRes, 5500, "zh");
+        assert.ok(compactEn.includes("partial-term OR fallback"));
+        assert.ok(compactZh.includes("部分词命中降级 (OR)"));
       }
     );
   } finally {

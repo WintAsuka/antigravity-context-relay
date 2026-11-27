@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-app path detection (`antigravity`, `antigravity-cli`, `antigravity-ide`) across session transcript discovery, SQLite database lookup, and model catalog resolution.
 - Isolated subagent flat Codex relay sequence (`subagentMode: "codex_relay"` default and `scripts/subagent-relay.mjs`) so subagents relay through sibling handoffs without creating top-level conversations.
 - Schema v2 incremental SQLite FTS5 history index (`lib/history-index.mjs`) with orphan GC cleanup, SQL `step_type` pushdown filtering, and chronological sort options.
+- Automatic verbatim recent user message injection for Codex-style `seamlessMode` handoffs (`extractRecentUserMessages` / `formatRecentUserMessagesSection`), plus L1 continuation-seed ranking demotion and multi-term OR fallback in `lib/history-index.mjs`.
 - Modular Sidecar UI architecture (`sidecars/handoff/handlers.mjs` and `sidecars/handoff/ui/*`) with `Host` / `Origin` / `Content-Type` request validation and live UI previews.
 - GitHub Actions CI matrix across Ubuntu, macOS, and Windows on Node.js 20, 22, and 24.
 - `CONTRIBUTING.md`, `scripts/sync-locales.mjs`, `.gitattributes`, side panel preview screenshots, and modularized test suites (`tests/helpers.mjs` and `tests/suites/*.test.mjs`).

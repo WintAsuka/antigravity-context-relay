@@ -27,6 +27,12 @@ import {
   buildHandoffPrompt,
   archivePreviousConversation,
 } from "../../scripts/handoff.mjs";
+import {
+  isHandoffSeedText,
+  extractObjectiveSkeleton,
+  extractRecentUserMessages,
+  formatRecentUserMessagesSection,
+} from "../../lib/digest.mjs";
 import { installPlugin, resolvePluginTargetDir } from "../../scripts/install.mjs";
 import { ROOT, makeTempDir, withEnv, runSubprocess } from "../helpers.mjs";
 
@@ -1104,6 +1110,202 @@ export async function testHandoffEndToEndMockServer() {
     assert.equal(createCalls.length, 2);
     assert.equal(createCalls[0].body.model, "claude-opus-5-5-medium");
     assert.equal(createCalls[1].body.model, undefined);
+
+    // Unit checks: isHandoffSeedText, extractObjectiveSkeleton, extractRecentUserMessages, formatRecentUserMessagesSection, buildHandoffPrompt
+    assert.equal(isHandoffSeedText("<!-- AUTO_HANDOFF_SEAMLESS prev=123 -->", 1), true);
+    assert.equal(isHandoffSeedText("[SEAMLESS_CONTINUATION_DIRECTIVES]\nhello", 1), true);
+    assert.equal(isHandoffSeedText("<!-- AUTO_HANDOFF_SUBAGENT_RELAY prev=123 -->", 1), true);
+    assert.equal(isHandoffSeedText("这是无缝交接过来的续接会话", 1), true);
+    assert.equal(isHandoffSeedText("This is a seamless continuation", 1), true);
+    assert.equal(isHandoffSeedText("From conversation://abc", 1), true);
+    assert.equal(isHandoffSeedText("<!-- AUTO_HANDOFF_SEAMLESS prev=123 -->", 2), false);
+    assert.equal(isHandoffSeedText("[SEAMLESS_CONTINUATION_DIRECTIVES] discussed in chat", 3), false);
+    assert.equal(isHandoffSeedText("Normal user request", 1), false);
+
+    const recentDir = path.join(tmpRoot, "recent-unit");
+    fs.mkdirSync(recentDir, { recursive: true });
+    const recentTrPath = path.join(recentDir, "transcript.jsonl");
+    fs.writeFileSync(
+      recentTrPath,
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: "USER_INPUT",
+          created_at: "2026-11-27T01:00:00Z",
+          content: "<!-- AUTO_HANDOFF_SEAMLESS prev=000 -->\n[SEAMLESS_CONTINUATION_DIRECTIVES]\nOld brief",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: "USER_INPUT",
+          created_at: "2026-11-27T01:01:00Z",
+          content: "First genuine user turn " + "x".repeat(80),
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-11-27T01:02:00Z",
+          content: "Assistant reply",
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: "USER_INPUT",
+          created_at: "2026-11-27T01:03:00Z",
+          content: "Second genuine user turn",
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: "USER_INPUT",
+          created_at: "2026-11-27T01:04:00Z",
+          content: "Latest genuine turn\n```js\nconst ok = true;\n```",
+        }),
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const skSeamless = await extractObjectiveSkeleton(recentTrPath, { language: "en" });
+    assert.equal(skSeamless.userTurns[0].isHandoffSeed, true);
+    assert.equal(skSeamless.userTurns[0].preview, "[Handoff Continuation Seed]");
+
+    const recentLimited = await extractRecentUserMessages(recentTrPath, {
+      maxChars: 120,
+      maxMessages: 8,
+    });
+    assert.equal(recentLimited.totalUserMessages, 3);
+    assert.equal(recentLimited.messages.length, 2);
+    assert.equal(recentLimited.omittedCount, 1);
+    assert.equal(recentLimited.messages[0].line, 4);
+    assert.equal(recentLimited.messages[0].text, "Second genuine user turn");
+    assert.equal(recentLimited.messages[1].line, 5);
+    assert.ok(recentLimited.messages[1].text.includes("Latest genuine turn"));
+
+    const oversizedTrPath = path.join(recentDir, "oversized.jsonl");
+    const bigBody = "HEAD_MARKER_" + "a".repeat(250) + "MIDDLE_DROPPED" + "z".repeat(250) + "_TAIL_MARKER";
+    fs.writeFileSync(
+      oversizedTrPath,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "Older message" }),
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", content: bigBody }),
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const recentOversized = await extractRecentUserMessages(oversizedTrPath, { maxChars: 240 });
+    assert.equal(recentOversized.totalUserMessages, 2);
+    assert.equal(recentOversized.messages.length, 1);
+    assert.equal(recentOversized.omittedCount, 1);
+    assert.equal(recentOversized.messages[0].truncated, true);
+    assert.ok(recentOversized.messages[0].text.length <= 240);
+    assert.ok(recentOversized.messages[0].text.includes("HEAD_MARKER_"));
+    assert.ok(recentOversized.messages[0].text.includes("_TAIL_MARKER"));
+    assert.ok(recentOversized.messages[0].text.includes("inspect L2 via handoff_slice"));
+
+    const secEn = formatRecentUserMessagesSection(recentLimited, "en");
+    assert.ok(secEn.startsWith("## Recent Verbatim User Messages (Objective Excerpt)"));
+    assert.ok(secEn.includes("### [L4] (2026-11-27T01:03:00Z)"));
+    assert.ok(!secEn.includes("\n> "));
+    const secZh = formatRecentUserMessagesSection(recentLimited, "zh");
+    assert.ok(secZh.startsWith("## 近期用户原话（客观摘录，防摘要漏项）"));
+
+    const seamlessWithRecent = buildHandoffPrompt({
+      origTitle: "Demo",
+      currentId: oldIdA,
+      absSummaryPath: summaryA,
+      summaryContent: "Concise brief",
+      transcriptPath: recentTrPath,
+      fullTranscriptPath: "",
+      fullExists: false,
+      compacted: false,
+      seamlessMode: true,
+      language: "en",
+      recentUserMessages: recentLimited,
+    });
+    assert.ok(seamlessWithRecent.includes("Concise brief"));
+    assert.ok(seamlessWithRecent.includes("## Recent Verbatim User Messages (Objective Excerpt)"));
+    assert.ok(seamlessWithRecent.includes("Latest genuine turn"));
+
+    const seamlessWithoutRecent = buildHandoffPrompt({
+      origTitle: "Demo",
+      currentId: oldIdA,
+      absSummaryPath: summaryA,
+      summaryContent: "Concise brief",
+      transcriptPath: recentTrPath,
+      fullTranscriptPath: "",
+      fullExists: false,
+      compacted: false,
+      seamlessMode: true,
+      language: "en",
+    });
+    assert.ok(!seamlessWithoutRecent.includes("Recent Verbatim User Messages"));
+
+    // Scenario C: seamless E2E injects recent verbatim user turns into CreateConversation prompt
+    scenario = "A";
+    requests.length = 0;
+    const oldIdC = "f0000005-1111-2222-3333-444444444444";
+    const brainDirC = path.join(fakeGemini, "antigravity", "brain", oldIdC);
+    const logsDirC = path.join(brainDirC, ".system_generated", "logs");
+    const scratchDirC = path.join(brainDirC, "scratch");
+    fs.mkdirSync(logsDirC, { recursive: true });
+    fs.mkdirSync(scratchDirC, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDirC, "transcript.jsonl"),
+      [
+        JSON.stringify({
+          step_index: 0,
+          type: "USER_INPUT",
+          content: "<!-- AUTO_HANDOFF_SEAMLESS prev=00000000-0000-0000-0000-000000000000 -->\n[SEAMLESS_CONTINUATION_DIRECTIVES]\nSEED_SHOULD_NOT_SNOWBALL",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          type: "USER_INPUT",
+          created_at: "2026-11-27T02:00:00Z",
+          content: "GENUINE_TURN_ONE_E2E keep strict invariants",
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          model: "claude-opus-5-5-medium",
+          output_tokens: 500,
+          content: "Working on it",
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: "USER_INPUT",
+          created_at: "2026-11-27T02:05:00Z",
+          content: "GENUINE_TURN_TWO_E2E verify final output",
+        }),
+      ].join("\n") + "\n",
+      "utf8"
+    );
+    const summaryC = path.join(scratchDirC, "handoff_summary.md");
+    fs.writeFileSync(summaryC, "# Seamless Brief\nFinish verification.", "utf8");
+    const runC = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: [
+        "--conversation-id",
+        oldIdC,
+        "--summary-file",
+        summaryC,
+        "--lang",
+        "en",
+        "--seamless",
+      ],
+      env: {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        ANTIGRAVITY_LS_ADDRESS: lsAddr,
+        ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
+      },
+    });
+    assert.equal(runC.code, 0, runC.stderr);
+    const outC = JSON.parse(runC.stdout);
+    assert.equal(outC.ok, true);
+    assert.equal(outC.seamlessMode, true);
+    assert.equal(outC.recentUserMessagesIncluded, 2);
+    const createCallC = requests.find((r) => r.url.endsWith("/CreateConversation"));
+    assert.ok(createCallC);
+    const sentPrompt = createCallC.body.prompt[0].text;
+    assert.ok(sentPrompt.includes("## Recent Verbatim User Messages (Objective Excerpt)"));
+    assert.ok(sentPrompt.includes("GENUINE_TURN_ONE_E2E"));
+    assert.ok(sentPrompt.includes("GENUINE_TURN_TWO_E2E"));
+    assert.equal(sentPrompt.includes("SEED_SHOULD_NOT_SNOWBALL"), false);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
