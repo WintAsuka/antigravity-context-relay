@@ -19,7 +19,7 @@ import { createSidecarHandlers } from './handlers.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '..', '..');
-const CATALOG_TTL_MS = 10 * 60 * 1000;
+const CATALOG_TTL_MS = 60 * 1000;
 
 const app = new SidecarApp();
 
@@ -79,7 +79,15 @@ async function refreshCatalog() {
     const catalog = {};
     for (const [id, m] of Object.entries(models)) {
       const maxTokens = Number(m?.maxTokens) || 0;
-      if (maxTokens > 0) catalog[id] = { maxTokens, displayName: m.displayName || '' };
+      const quotaInfo = m?.quotaInfo && typeof m.quotaInfo === 'object'
+        ? {
+            remainingFraction: Number.isFinite(Number(m.quotaInfo.remainingFraction))
+              ? Number(m.quotaInfo.remainingFraction)
+              : undefined,
+            resetTime: typeof m.quotaInfo.resetTime === 'string' ? m.quotaInfo.resetTime : undefined,
+          }
+        : undefined;
+      if (maxTokens > 0) catalog[id] = { maxTokens, displayName: m.displayName || '', ...(quotaInfo ? { quotaInfo } : {}) };
     }
     if (Object.keys(catalog).length) {
       writeJsonAtomic(catalogPath, catalog);

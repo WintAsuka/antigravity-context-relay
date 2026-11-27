@@ -2,7 +2,7 @@
   "name": "context-relay",
   "displayName": "Context Relay — 上下文监控与自动交接接力",
   "description": "实时监控上下文窗口与 Token 用量，以可配置双水位自动交接替代原生压缩，支持长任务与子代理无感续跑，并通过本地 FTS5 MCP 工具精准检索历史会话切片。",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "author": "WintAsuka",
   "homepage": "https://github.com/WintAsuka/antigravity-context-relay",
   "repository": {

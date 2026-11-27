@@ -2,7 +2,7 @@
   "name": "context-relay",
   "displayName": "Context Relay — Auto Handoff & Token Monitor",
   "description": "Monitor live context window and token usage, replace opaque native compaction with configurable auto-handoff continuation chains for long-running tasks and subagents, and recall full session history via local FTS5 MCP tools.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "author": "WintAsuka",
   "homepage": "https://github.com/WintAsuka/antigravity-context-relay",
   "repository": {

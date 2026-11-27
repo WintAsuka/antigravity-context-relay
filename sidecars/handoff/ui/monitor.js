@@ -148,6 +148,186 @@
       </div>`;
   }
 
+  function fmtDurationCompact(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const d = Math.floor(totalSec / 86400);
+    const h = Math.floor((totalSec % 86400) / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function fmtQuotaReset(ms) {
+    const totalMin = Math.max(1, Math.floor(ms / 60000));
+    const d = Math.floor(totalMin / 1440);
+    const h = Math.floor((totalMin % 1440) / 60);
+    const m = totalMin % 60;
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function fmtUsd(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return '$0.00';
+    if (n < 0.01) return `$${n.toFixed(4)}`;
+    return `$${n.toFixed(2)}`;
+  }
+
+  function fmtLatency(ms) {
+    if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '—';
+    const v = Number(ms);
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}s`;
+    return `${Math.round(v)}ms`;
+  }
+
+  function computeWarmRemainingMs(warm) {
+    if (!warm) return 0;
+    const ttlMs = Number(warm.ttl_ms) || 5 * 60 * 1000;
+    const lastMs = warm.last_activity_at ? Date.parse(warm.last_activity_at) : 0;
+    if (Number.isFinite(lastMs) && lastMs > 0) {
+      return Math.max(0, ttlMs - Math.max(0, Date.now() - lastMs));
+    }
+    return Number(warm.remaining_ms) > 0 ? Number(warm.remaining_ms) : 0;
+  }
+
+  function telemetryCard(r) {
+    const tel = r.telemetry || null;
+    const quota = r.quota || null;
+    if (!tel && !quota) return '';
+
+    const latest = tel?.latest_turn || null;
+    const totals = tel?.session_totals || null;
+    const trend = Array.isArray(tel?.cache_trend) ? tel.cache_trend.slice(-12) : [];
+    const warm = tel?.cache_warm || null;
+
+    const hitPctStr =
+      latest && latest.cache_hit_pct !== null && latest.cache_hit_pct !== undefined
+        ? `${Number(latest.cache_hit_pct).toFixed(1)}%`
+        : '—';
+    const hitCls =
+      latest && latest.cache_hit_pct !== null && latest.cache_hit_pct !== undefined
+        ? latest.cache_hit_pct >= 80
+          ? 'good'
+          : latest.cache_hit_pct >= 40
+            ? 'warn'
+            : 'low'
+        : '';
+    const cacheSub = latest
+      ? t('monitor.telCacheSub', {
+          read: fmtTok(latest.cache_read_tokens),
+          newTok: fmtTok((latest.uncached_input_tokens || 0) + (latest.cache_creation_tokens || 0)),
+        })
+      : t('monitor.telCacheNA');
+    const slots = [...Array(Math.max(0, 12 - trend.length)).fill(null), ...trend];
+    const barsHtml = slots
+      .map((item) => {
+        if (!item || item.hit_pct === null || item.hit_pct === undefined) {
+          return '<span class="tel-bar empty" style="height:22%"></span>';
+        }
+        const p = Math.max(0, Math.min(100, Number(item.hit_pct)));
+        const cls = p >= 80 ? 'good' : p >= 40 ? 'mid' : 'low';
+        const h = Math.max(18, Math.round(p));
+        return `<span class="tel-bar ${cls}" style="height:${h}%" title="${esc(t('monitor.telCacheBarTitle', { idx: item.idx, pct: p.toFixed(1) }))}"></span>`;
+      })
+      .join('');
+
+    const tpsText =
+      latest && latest.tps !== null && latest.tps !== undefined && latest.tps > 0
+        ? `${latest.tps >= 100 ? Math.round(latest.tps) : Number(latest.tps).toFixed(1)} tok/s`
+        : '—';
+    const ttftText = latest ? t('monitor.telTtft', { val: fmtLatency(latest.ttft_ms) }) : '—';
+    const warmRemMs = computeWarmRemainingMs(warm);
+    const warmText = warmRemMs > 0
+      ? t('monitor.telWarm', { time: fmtDurationCompact(warmRemMs) })
+      : t('monitor.telCold');
+    const warmCls = warmRemMs > 0 ? 'tel-warm hot' : 'tel-warm cold';
+    const warmLastMs = warm?.last_activity_at ? Date.parse(warm.last_activity_at) : 0;
+    const warmTtlMs = Number(warm?.ttl_ms) || 5 * 60 * 1000;
+
+    const hasQuota = quota && Number.isFinite(Number(quota.remaining_pct));
+    const qPct = hasQuota ? Math.max(0, Math.min(100, Number(quota.remaining_pct))) : 0;
+    const qPctStr = hasQuota ? `${qPct.toFixed(1)}%` : '—';
+    const qCls = hasQuota ? (qPct < 20 ? 'low' : qPct < 50 ? 'warn' : 'good') : '';
+    let qSub = t('monitor.telQuotaUnavailable');
+    if (hasQuota) {
+      const resetMs = quota.reset_time ? Date.parse(quota.reset_time) : NaN;
+      if (Number.isFinite(resetMs)) {
+        const diff = resetMs - Date.now();
+        qSub = diff > 60000
+          ? t('monitor.telQuotaResetIn', { time: fmtQuotaReset(diff) })
+          : t('monitor.telQuotaResetSoon');
+      } else {
+        qSub = quota.display_name || quota.model_id || '—';
+      }
+    }
+
+    const hasCost = totals && typeof totals.est_cost_usd === 'number';
+    const costStr = hasCost ? fmtUsd(totals.est_cost_usd) : '—';
+    const savedPill =
+      hasCost && totals.est_cache_saved_usd > 0
+        ? `<span class="tel-save-pill">${esc(t('monitor.telCostSaved', { saved: fmtUsd(totals.est_cache_saved_usd) }))}</span>`
+        : '';
+    const costSub = hasCost
+      ? t('monitor.telCostTurns', { turns: totals.turns || 0 })
+      : '—';
+
+    return `
+      <div class="telemetry-card" aria-label="${esc(t('monitor.telTitle'))}">
+        <div class="tel-cell">
+          <div class="tel-head">
+            <span class="tel-label">${esc(t('monitor.telCacheLabel'))}</span>
+            <span class="tel-val num ${hitCls}">${esc(hitPctStr)}</span>
+          </div>
+          <div class="tel-trend" aria-hidden="true">${barsHtml}</div>
+          <div class="tel-sub num">${esc(cacheSub)}</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-head">
+            <span class="tel-label">${esc(t('monitor.telSpeedLabel'))}</span>
+            <span id="tel-warm-badge" class="${warmCls}" data-last-ms="${Number.isFinite(warmLastMs) ? warmLastMs : 0}" data-ttl-ms="${warmTtlMs}">${esc(warmText)}</span>
+          </div>
+          <div class="tel-main-line num">${esc(tpsText)}</div>
+          <div class="tel-sub num">${esc(ttftText)}</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-head">
+            <span class="tel-label">${esc(t('monitor.telQuotaLabel'))}</span>
+            <span class="tel-val num ${qCls}">${esc(qPctStr)}</span>
+          </div>
+          <div class="tel-quota-track"><div class="tel-quota-fill ${qCls}" style="width:${qPct.toFixed(1)}%"></div></div>
+          <div class="tel-sub num">${esc(qSub)}</div>
+        </div>
+        <div class="tel-cell" title="${esc(t('monitor.telCostTooltip'))}">
+          <div class="tel-head">
+            <span class="tel-label">${esc(t('monitor.telCostLabel'))}</span>
+            ${savedPill}
+          </div>
+          <div class="tel-main-line num">${esc(costStr)}</div>
+          <div class="tel-sub num">${esc(costSub)}</div>
+        </div>
+      </div>`;
+  }
+
+  function tickWarmBadge() {
+    const el = document.getElementById('tel-warm-badge');
+    if (!el) return;
+    const lastMs = Number(el.dataset.lastMs || 0);
+    const ttlMs = Number(el.dataset.ttlMs || 300000);
+    if (!lastMs) return;
+    const remMs = Math.max(0, ttlMs - Math.max(0, Date.now() - lastMs));
+    if (remMs > 0) {
+      el.className = 'tel-warm hot';
+      el.textContent = t('monitor.telWarm', { time: fmtDurationCompact(remMs) });
+    } else {
+      el.className = 'tel-warm cold';
+      el.textContent = t('monitor.telCold');
+    }
+  }
+
   function localizedCategoryName(c) {
     if (!c) return '';
     const key = c.key ? `monitor.cat.${c.key}` : '';
@@ -260,6 +440,7 @@
       </div>
       ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
       ${watermark(r)}
+      ${telemetryCard(r)}
       ${chainStrip(r)}
       ${grid(r)}
       ${categories(r)}
@@ -433,6 +614,7 @@
     if (typeof AH.loadChains === 'function') AH.loadChains();
     refresh(true);
     setInterval(() => refresh(false), POLL_MS);
+    setInterval(tickWarmBadge, 1000);
   }
 
   AH.refresh = refresh;

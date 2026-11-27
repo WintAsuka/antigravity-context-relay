@@ -1089,6 +1089,9 @@ export async function testHandoffEndToEndMockServer() {
     assert.equal(outA.modelInherited, true);
     assert.equal(outA.model, "claude-opus-5-5-medium");
     assert.equal(outA.modelFallbackError, null);
+    assert.ok(typeof outA.seedTokens === "number" && outA.seedTokens > 0);
+    assert.equal(typeof outA.cacheWarmAtHandoff, "boolean");
+    assert.equal(outA.cacheWarning, null);
     assert.equal(outA.previousArchived, true);
     assert.equal(outA.archiveError, null);
     assert.equal(outA.hasModelDigest, true);
@@ -1104,6 +1107,9 @@ export async function testHandoffEndToEndMockServer() {
         assert.ok(chains.nodes[oldIdA]);
         assert.ok(chains.nodes[newIdA]);
         assert.equal(chains.nodes[newIdA].parentId, oldIdA);
+        assert.equal(chains.nodes[newIdA].seedTokens, outA.seedTokens);
+        assert.equal(chains.nodes[newIdA].modelInherited, true);
+        assert.equal(chains.nodes[newIdA].cacheWarmAtHandoff, outA.cacheWarmAtHandoff);
 
         const state = readJsonSafe(getStatePath(), {});
         assert.equal(state[oldIdA]?.nextConversationId, newIdA);
@@ -1150,8 +1156,23 @@ export async function testHandoffEndToEndMockServer() {
     assert.equal(outB.modelInherited, false);
     assert.equal(outB.model, "default");
     assert.ok(typeof outB.modelFallbackError === "string" && outB.modelFallbackError.includes("400"));
+    assert.ok(typeof outB.seedTokens === "number" && outB.seedTokens > 0);
+    assert.ok(typeof outB.cacheWarning === "string" && outB.cacheWarning.length > 0);
     assert.equal(outB.previousArchived, false);
     assert.ok(typeof outB.archiveError === "string" && outB.archiveError.includes("500"));
+
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+      async () => {
+        const chainsB = readJsonSafe(getChainsPath(), {});
+        assert.equal(chainsB.nodes[newIdB]?.modelInherited, false);
+        assert.equal(chainsB.nodes[newIdB]?.seedTokens, outB.seedTokens);
+      }
+    );
 
     const createCalls = requests.filter((r) => r.url.endsWith("/CreateConversation"));
     assert.equal(createCalls.length, 2);

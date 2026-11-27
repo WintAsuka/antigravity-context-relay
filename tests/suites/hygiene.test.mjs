@@ -49,7 +49,7 @@ export async function testStaticHygieneAndSyntax() {
   const sidecarPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "sidecars/handoff/package.json"), "utf8"));
 
   assert.equal(rootPkg.name, "antigravity-context-relay");
-  assert.equal(rootPkg.version, "2.1.0");
+  assert.equal(rootPkg.version, "2.2.0");
   assert.equal(rootPlugin.version, rootPkg.version);
   assert.equal(enPlugin.version, rootPkg.version);
   assert.equal(zhPlugin.version, rootPkg.version);

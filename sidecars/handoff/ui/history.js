@@ -1,6 +1,6 @@
 (() => {
   const AH = window.__AH__;
-  const { t, esc, apiJson, setStatus, copyPlainText, dom } = AH;
+  const { t, esc, fmtTok, apiJson, setStatus, copyPlainText, dom } = AH;
   const {
     btnRefreshChains,
     chainsListEl,
@@ -65,6 +65,15 @@
       const trTag = n.transcriptExists
         ? `<span class="badge info">${esc(t('history.badgeHasLog'))}</span>`
         : `<span class="badge warn">${esc(t('history.badgeNoLog'))}</span>`;
+      const seedTag = n.seedTokens
+        ? `<span class="badge info">${esc(t('history.badgeSeed', { tok: fmtTok(n.seedTokens) }))}</span>`
+        : '';
+      let cacheRelayTag = '';
+      if (n.modelInherited === false) {
+        cacheRelayTag = `<span class="badge warn">${esc(t('history.badgeModelFallbackCold'))}</span>`;
+      } else if (n.cacheWarmAtHandoff && n.modelInherited !== false) {
+        cacheRelayTag = `<span class="badge warm">${esc(t('history.badgeWarmRelay'))}</span>`;
+      }
       const statStr = n.stats?.totalLines
         ? t('history.statFmt', { lines: n.stats.totalLines, turns: n.stats.userTurnCount || 0 })
         : '';
@@ -74,7 +83,7 @@
       return `
         <div class="chain-node">
           <div class="chain-node-top">
-            <span><strong>#${genNum}</strong> ${esc(title)} ${curTag} ${digestTag} ${trTag}</span>
+            <span><strong>#${genNum}</strong> ${esc(title)} ${curTag} ${digestTag} ${trTag} ${seedTag} ${cacheRelayTag}</span>
             <div class="chain-node-actions">
               <button type="button" class="mini-btn" data-copy-link="[${esc(title)}](${esc(n.url)})">${esc(t('history.actCopy'))}</button>
               <button type="button" class="mini-btn" data-view-digest="${esc(n.conversationId)}">${esc(t('history.actDigest'))}</button>

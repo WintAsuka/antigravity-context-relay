@@ -22,7 +22,14 @@ import {
   saveCustomPrompt,
   resetCustomPrompt,
 } from "../../lib/prompt-loader.mjs";
-import { generateContextReport } from "../../lib/context-report.mjs";
+import {
+  generateContextReport,
+  parseProtoMsg,
+  parseProtoDurationMs,
+  parseUsageFromGenMetadata,
+  estimateApiCostUsd,
+  collectTelemetryFromGenRows,
+} from "../../lib/context-report.mjs";
 import { recordHandoffLink } from "../../lib/chains.mjs";
 import {
   findConversationDb,
@@ -443,8 +450,157 @@ export async function testContextReportAndFallback() {
     assert.equal(fbReport.estimated, true);
     assert.equal(fbReport.source, "transcript_fallback");
     assert.equal(fbReport.compacted, true);
+    assert.equal(fbReport.telemetry, null);
+    assert.equal(fbReport.quota, null);
     assert.ok(fbReport.used_tokens > 0);
     assert.ok(Array.isArray(fbReport.categories) && fbReport.categories.length >= 3);
+
+    // 1b) Telemetry protobuf, cost estimation, and aggregation unit tests
+    assert.equal(parseProtoDurationMs(null), null);
+    assert.equal(parseProtoDurationMs(parseProtoMsg(Buffer.alloc(0))), null);
+    assert.equal(
+      parseProtoDurationMs(parseProtoMsg(Buffer.concat([pbInt(1, 2), pbInt(2, 500_000_000)]))),
+      2500
+    );
+    assert.equal(parseUsageFromGenMetadata(null), null);
+    assert.equal(
+      parseUsageFromGenMetadata(parseProtoMsg(pbBytes(1, pbBytes(4, pbInt(2, 0))))),
+      null
+    );
+
+    const buildGenMsg = ({
+      slug = "claude-opus-4-6-thinking",
+      uncached = 1000,
+      output = 500,
+      cacheCreate = 0,
+      cacheRead = 9000,
+      visibleOut = 300,
+      thinking = 200,
+      ttftSec = 1,
+      ttftNanos = 500_000_000,
+      durSec = 2,
+      durNanos = 500_000_000,
+    }) => {
+      const usageParts = [
+        pbInt(2, uncached),
+        pbInt(3, output),
+        pbInt(5, cacheRead),
+        pbInt(9, visibleOut),
+        pbInt(10, thinking),
+      ];
+      if (cacheCreate > 0) usageParts.push(pbInt(4, cacheCreate));
+      const chatBuf = Buffer.concat([
+        pbBytes(4, Buffer.concat(usageParts)),
+        pbBytes(11, Buffer.concat([pbInt(1, ttftSec), pbInt(2, ttftNanos)])),
+        pbBytes(12, Buffer.concat([pbInt(1, durSec), pbInt(2, durNanos)])),
+      ]);
+      const plannerBuf = pbStr(28, slug);
+      return parseProtoMsg(Buffer.concat([pbBytes(1, chatBuf), pbBytes(3, plannerBuf)]));
+    };
+
+    const geminiUsage = parseUsageFromGenMetadata(
+      buildGenMsg({
+        slug: "gemini-3-flash",
+        uncached: 2000,
+        output: 400,
+        cacheCreate: 0,
+        cacheRead: 8000,
+        visibleOut: 400,
+        thinking: 0,
+        ttftSec: 0,
+        ttftNanos: 600_000_000,
+        durSec: 2,
+        durNanos: 0,
+      })
+    );
+    assert.equal(geminiUsage.uncached_input_tokens, 2000);
+    assert.equal(geminiUsage.cache_creation_tokens, 0);
+    assert.equal(geminiUsage.cache_read_tokens, 8000);
+    assert.equal(geminiUsage.total_input_tokens, 10000);
+    assert.equal(geminiUsage.cache_hit_pct, 80);
+    assert.equal(geminiUsage.ttft_ms, 600);
+    assert.equal(geminiUsage.duration_ms, 2000);
+    assert.equal(geminiUsage.tps, 200);
+
+    const claudeUsage = parseUsageFromGenMetadata(
+      buildGenMsg({
+        slug: "claude-opus-4-6-thinking",
+        uncached: 500,
+        output: 300,
+        cacheCreate: 1500,
+        cacheRead: 18000,
+        visibleOut: 180,
+        thinking: 120,
+        ttftSec: 1,
+        ttftNanos: 200_000_000,
+        durSec: 3,
+        durNanos: 0,
+      })
+    );
+    assert.equal(claudeUsage.cache_creation_tokens, 1500);
+    assert.equal(claudeUsage.total_input_tokens, 20000);
+    assert.equal(claudeUsage.cache_hit_pct, 90);
+    assert.equal(claudeUsage.tps, 100);
+    assert.equal(claudeUsage.thinking_tokens, 120);
+
+    const opusCost = estimateApiCostUsd("claude-opus-4-6", {
+      uncachedInput: 100_000,
+      cacheRead: 1_000_000,
+      cacheCreation: 100_000,
+      output: 20_000,
+    });
+    assert.equal(opusCost.estCostUsd, 2.125);
+    assert.equal(opusCost.estNoCacheCostUsd, 6.5);
+    assert.equal(opusCost.estCacheSavedUsd, 4.375);
+
+    const flashCost = estimateApiCostUsd("gemini-3-flash", {
+      uncachedInput: 1_000_000,
+      output: 1_000_000,
+    });
+    assert.equal(flashCost.estCostUsd, 2.8);
+    assert.equal(flashCost.estCacheSavedUsd, 0);
+
+    const legacyOpusCost = estimateApiCostUsd("claude-opus-4-1", { uncachedInput: 1_000_000 });
+    assert.equal(legacyOpusCost.estCostUsd, 15);
+    assert.equal(estimateApiCostUsd("claude-sonnet-4", { uncachedInput: 1_000_000 }).estCostUsd, 3);
+    assert.equal(estimateApiCostUsd("claude-haiku-3-5", { uncachedInput: 1_000_000 }).estCostUsd, 0.8);
+    assert.equal(estimateApiCostUsd("gemini-2.5-pro", { uncachedInput: 1_000_000 }).estCostUsd, 1.25);
+    assert.equal(estimateApiCostUsd("gpt-4o", { uncachedInput: 1_000_000 }).estCostUsd, 2.5);
+    assert.equal(estimateApiCostUsd("unknown-model", { uncachedInput: 1_000_000 }).estCostUsd, 2);
+
+    const manyRows = Array.from({ length: 15 }, (_, idx) => ({
+      idx,
+      msg: buildGenMsg({
+        slug: "claude-opus-4-6",
+        uncached: 200,
+        output: 100,
+        cacheCreate: 100,
+        cacheRead: 700 + idx * 100,
+        durSec: 1,
+        durNanos: 0,
+      }),
+    }));
+    const nowMs = 1_700_000_300_000;
+    const warmTel = collectTelemetryFromGenRows(manyRows, {
+      slug: "claude-opus-4-6",
+      lastActivityMs: nowMs - 60_000,
+      nowMs,
+    });
+    assert.equal(warmTel.session_totals.turns, 15);
+    assert.equal(warmTel.cache_trend.length, 12);
+    assert.equal(warmTel.cache_trend[0].idx, 3);
+    assert.equal(warmTel.cache_trend[11].idx, 14);
+    assert.equal(warmTel.cache_warm.is_warm, true);
+    assert.equal(warmTel.cache_warm.remaining_ms, 240_000);
+    assert.ok(warmTel.session_totals.est_cache_saved_usd > 0);
+
+    const coldTel = collectTelemetryFromGenRows(manyRows, {
+      slug: "claude-opus-4-6",
+      lastActivityMs: nowMs - 400_000,
+      nowMs,
+    });
+    assert.equal(coldTel.cache_warm.is_warm, false);
+    assert.equal(coldTel.cache_warm.remaining_ms, 0);
 
     const missingReport = await generateContextReport({ conversationId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
     assert.equal(missingReport.error, "no-database");
@@ -504,11 +660,26 @@ export async function testContextReportAndFallback() {
 
       const chatItem0 = Buffer.concat([pbStr(1, "0: USER_INPUT"), pbInt(3, 100)]);
       const grp7 = Buffer.concat([pbInt(2, 7), pbInt(4, 100), pbBytes(5, chatItem0)]);
-      const genBlob = pbBytes(1, pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))));
+      const usage0 = Buffer.concat([
+        pbInt(2, 400),
+        pbInt(3, 500),
+        pbInt(4, 100),
+        pbInt(5, 9500),
+        pbInt(9, 400),
+        pbInt(10, 100),
+      ]);
+      const chatBuf0 = Buffer.concat([
+        pbBytes(4, usage0),
+        pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))),
+        pbBytes(11, Buffer.concat([pbInt(1, 1), pbInt(2, 500_000_000)])),
+        pbBytes(12, Buffer.concat([pbInt(1, 2), pbInt(2, 500_000_000)])),
+      ]);
+      const genBlob = Buffer.concat([pbBytes(1, chatBuf0), pbBytes(3, pbStr(28, "claude-opus-4-6"))]);
       db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genBlob);
 
+      const stepTs = pbBytes(1, pbInt(1, Math.floor(Date.now() / 1000) - 30));
       db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
-        0, 14, 3, Buffer.alloc(0), Buffer.alloc(0)
+        0, 14, 3, stepTs, Buffer.alloc(0)
       );
       const md1 = pbBytes(9, pbInt(3, 500));
       db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
@@ -521,10 +692,31 @@ export async function testContextReportAndFallback() {
       );
       db.close();
 
-      const tailRep = await generateContextReport({ db: dbFile });
+      const catFile = path.join(tailDir, "catalog.json");
+      writeJsonAtomic(catFile, {
+        "claude-opus-4-6": {
+          maxTokens: 250000,
+          displayName: "Claude Opus 4.6",
+          quotaInfo: {
+            remainingFraction: 0.963,
+            resetTime: "2026-11-28T00:00:00Z",
+          },
+        },
+      });
+
+      const tailRep = await generateContextReport({ db: dbFile, modelCatalogPath: catFile });
       assert.equal(tailRep.error, undefined);
       assert.equal(tailRep.source, "sqlite");
-      assert.equal(tailRep.used_tokens, 1700);
+      assert.equal(tailRep.used_tokens, 11500);
+      assert.ok(tailRep.telemetry);
+      assert.equal(tailRep.telemetry.latest_turn.cache_hit_pct, 95);
+      assert.equal(tailRep.telemetry.latest_turn.tps, 200);
+      assert.equal(tailRep.telemetry.cache_warm.is_warm, true);
+      assert.ok(tailRep.quota);
+      assert.equal(tailRep.quota.remaining_pct, 96.3);
+      assert.equal(tailRep.quota.reset_time, "2026-11-28T00:00:00Z");
+      assert.ok(tailRep.text.includes("Telemetry: Cache 95.0% · 200.0 tok/s"));
+      assert.ok(tailRep.text.includes("Quota 96.3%"));
 
       const cliConvDir = path.join(tailDir, "antigravity-cli", "conversations");
       fs.mkdirSync(cliConvDir, { recursive: true });

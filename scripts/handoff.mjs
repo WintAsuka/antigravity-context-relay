@@ -697,6 +697,8 @@ Options:
 
   const targetModel =
     opts.model || (report && !report.error ? String(report.model_id || "").trim() : "");
+  const seedTokens = Math.max(1, Math.round(Buffer.byteLength(handoffPrompt, "utf8") / 4));
+  const cacheWarmAtHandoff = Boolean(report?.telemetry?.cache_warm?.is_warm);
 
   let createResp;
   let modelInherited = false;
@@ -751,6 +753,13 @@ Options:
     bindConversationTemplate(newConversationId, activePrompt.id);
   }
 
+  const cacheWarning =
+    targetModel && !modelInherited
+      ? effectiveLang === "zh"
+        ? `目标模型 ${targetModel} 继承失败，已回退默认模型，续接首轮可能触发前缀缓存冷启动。`
+        : `Model inheritance failed for ${targetModel}; fell back to default model, so the continuation session may start with a cold prefix cache.`
+      : null;
+
   recordHandoffLink({
     oldId: currentId,
     newId: newConversationId,
@@ -767,6 +776,14 @@ Options:
     templateId: activePrompt.id,
     templateName: activePrompt.name,
     compacted: Boolean(report?.compacted),
+    handoffMeta: {
+      seedTokens,
+      modelInherited,
+      targetModel,
+      modelFallbackError: modelFallbackError || "",
+      cacheWarmAtHandoff,
+      recentUserMessagesIncluded: recentUserMessages?.messages?.length || 0,
+    },
   });
 
   try {
@@ -807,6 +824,9 @@ Options:
       model: modelInherited ? targetModel : "default",
       modelInherited,
       modelFallbackError,
+      seedTokens,
+      cacheWarmAtHandoff,
+      cacheWarning,
       template: {
         id: activePrompt.id,
         name: activePrompt.name,

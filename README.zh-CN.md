@@ -36,7 +36,8 @@
   - 仓库默认使用纯英文（`"language": "en"`），将中英两套静态宿主清单（`locales/en/` 与 `locales/zh/`）、内置总结模板（`prompts/` 与 `prompts/zh/`）、侧边栏界面语言包（`sidecars/handoff/locales/{en,zh}.json`）、Hook 提示词、MCP 紧凑输出及续接命名规则（英文 `(Part 2)` → `(Part 3)` vs 中文 `(续1)` → `(续2)`）彻底隔离、互不混杂。
   - 可在侧边栏顶栏点击 `ZH` / `EN` 按钮随时一键切换（自动写回 `~/.gemini/context-relay/config.json` 并同步 `plugin.json`、`rules/AGENTS.md` 与 `skills/handoff/SKILL.md`），或安装时直接指定 `--lang zh`；跨语言续接时自动在 `(Part N)` 与 `(续N)` 之间平滑换算编号。
 - **用户状态目录解耦、旧版无损迁移与多宿主兼容**：用户配置（`~/.gemini/context-relay/config.json`）、运行状态（`~/.gemini/context-relay/state.json`）、历史链账本、档案、自定义模板、FTS5 索引与模型目录均独立存放于插件目录之外，升级/覆盖安装插件不会丢失任何个人设置与状态；首次读取或安装时会自动无损迁移旧版 `~/.gemini/auto-handoff/` 数据。会话与日志探测兼容 `antigravity`（桌面端）、`antigravity-cli` 与 `antigravity-ide`。
-- **实时上下文监控面板**：侧边栏完整提供 100 格 1% 用量点阵、14 项分类 token 明细、Checkpoints 状态、当前上下文文件列表与 CLI 格式 `Copy as text` 导出，同时叠加交接水位进度条、交接链胶囊条与一键 `/handoff` 按钮。
+- **实时上下文监控与遥测/配额面板**：侧边栏完整提供 100 格 1% 用量点阵、14 项分类 token 明细、Checkpoints 状态、当前上下文文件列表与 CLI 格式 `Copy as text` 导出，同时叠加交接水位进度条、2×2 **遥测与配额卡片**（12 轮前缀缓存命中率趋势条、TTFT/TPS 与 5 分钟缓存保温倒计时、模型剩余配额与重置倒计时、公开 API 等效费用与缓存省钱估算）、交接链胶囊条与一键 `/handoff` 按钮。
+- **热接力谱系指标**：每次交接自动记录 `seedTokens`、`modelInherited` 与 `cacheWarmAtHandoff` 至 `~/.gemini/context-relay/chains.json`，模型回退时输出 `cacheWarning`，并在「历史链」面板展示引导词大小、热接力或模型回退冷启动徽章。
 - **零滞后任务途中 + 回合收尾双保险触发**：
   - **尾部实时增量计数**：[lib/context-report.mjs](lib/context-report.mjs) 在最新 `gen_metadata` 快照之外继续累加 `steps` 表中刚完成的 `PLANNER_RESPONSE` 与工具输出结果，消除 1 轮延迟。
   - **`PreInvocation` + `Stop` 双钩子**：任务途中每次工具刚跑完即可立即暂停交接；当模型最后一次纯文本回复推过阈值时，由 `Stop` 钩子当场拉起交接，不用等用户再发下一条消息。

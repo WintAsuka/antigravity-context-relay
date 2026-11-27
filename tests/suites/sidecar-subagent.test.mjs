@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 
 import { DEFAULT_CONFIG, writeConfig } from "../../lib/config.mjs";
 import { getActivePromptInfo } from "../../lib/prompt-loader.mjs";
@@ -554,6 +555,12 @@ export async function testSidecarHandlers() {
         assert.ok(homeRes.contentType.includes("text/html"));
         assert.ok(homeRes.body.includes("window.__AUTO_HANDOFF_I18N__"));
         assert.ok(homeRes.body.includes('id="cfg-subagent-mode"'));
+        assert.ok(homeRes.body.includes("telemetryCard"));
+        for (const m of homeRes.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
+          if (m[1].trim()) {
+            new vm.Script(m[1], { filename: "sidecar-home-inline.js" });
+          }
+        }
 
         const badOriginHome = await handlers.home({
           headers: { host: "127.0.0.1:4321", origin: "https://evil.example" },
@@ -654,6 +661,58 @@ export async function testSidecarHandlers() {
         );
         assert.equal(sliceRes.status, 200);
         assert.ok(JSON.parse(sliceRes.body).text.includes("SIDECAR_ALPHA_TOKEN"));
+
+        // Verify /api/report surfaces quota & telemetry when available
+        writeJsonAtomic(getModelCatalogPath(), {
+          "claude-opus-5-5-medium": {
+            maxTokens: 1000000,
+            displayName: "Claude Opus 5.5 (Medium)",
+            quotaInfo: {
+              remainingFraction: 0.875,
+              resetTime: "2026-11-28T05:00:00Z",
+            },
+          },
+        });
+        const sqliteMod = await import("node:sqlite").catch(() => null);
+        if (sqliteMod && typeof sqliteMod.DatabaseSync === "function") {
+          const convSql = "c3c3c3c3-1111-2222-3333-444444444444";
+          const sqlDir = path.join(fakeGemini, "antigravity", "conversations");
+          fs.mkdirSync(sqlDir, { recursive: true });
+          const db = new sqliteMod.DatabaseSync(path.join(sqlDir, `${convSql}.db`));
+          db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)");
+          db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+          const usageBlob = Buffer.concat([pbInt(2, 250), pbInt(3, 400), pbInt(5, 4750)]);
+          const chatItem = Buffer.concat([pbStr(1, "0: USER_INPUT"), pbInt(3, 5000)]);
+          const grp7 = Buffer.concat([pbInt(2, 7), pbInt(4, 5000), pbBytes(5, chatItem)]);
+          const chatBlob = Buffer.concat([
+            pbBytes(4, usageBlob),
+            pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))),
+            pbBytes(11, pbInt(1, 1)),
+            pbBytes(12, pbInt(1, 2)),
+          ]);
+          const genBlob = Buffer.concat([pbBytes(1, chatBlob), pbBytes(3, pbStr(28, "claude-opus-5-5-medium"))]);
+          db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genBlob);
+          db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+            0, 14, 3, pbBytes(1, pbInt(1, Math.floor(Date.now() / 1000) - 20)), Buffer.alloc(0)
+          );
+          db.close();
+
+          const repSqlRes = await handlers.report({ conversationId: convSql }, getReq);
+          assert.equal(repSqlRes.status, 200);
+          const repSql = JSON.parse(repSqlRes.body);
+          assert.ok(repSql.telemetry);
+          assert.equal(repSql.telemetry.latest_turn.cache_hit_pct, 95);
+          assert.equal(repSql.telemetry.latest_turn.tps, 200);
+          assert.ok(repSql.quota);
+          assert.equal(repSql.quota.remaining_pct, 87.5);
+        } else {
+          const repFbRes = await handlers.report({ conversationId: convA }, getReq);
+          assert.equal(repFbRes.status, 200);
+          const repFb = JSON.parse(repFbRes.body);
+          assert.equal(repFb.telemetry, null);
+          assert.ok(repFb.quota);
+          assert.equal(repFb.quota.remaining_pct, 87.5);
+        }
       }
     );
   } finally {
