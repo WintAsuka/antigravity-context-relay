@@ -50,9 +50,10 @@ export async function testHooksAndHandoffScripts() {
       const preRes = await runSubprocess(path.join(ROOT, "hooks", "check-threshold.js"), {
         stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: sampleId }),
         env: {
-          AUTO_HANDOFF_DATA_DIR: liveDryDataDir,
-          AUTO_HANDOFF_DRY_RUN: "1",
-          AUTO_HANDOFF_THRESHOLD: "1000",
+          CONTEXT_RELAY_DATA_DIR: liveDryDataDir,
+          AUTO_HANDOFF_DATA_DIR: undefined,
+          CONTEXT_RELAY_DRY_RUN: "1",
+          CONTEXT_RELAY_THRESHOLD: "1000",
         },
       });
       assert.equal(preRes.code, 0);
@@ -71,9 +72,10 @@ export async function testHooksAndHandoffScripts() {
           conversationId: sampleId,
         }),
         env: {
-          AUTO_HANDOFF_DATA_DIR: liveDryDataDir,
-          AUTO_HANDOFF_DRY_RUN: "1",
-          AUTO_HANDOFF_THRESHOLD: "1000",
+          CONTEXT_RELAY_DATA_DIR: liveDryDataDir,
+          AUTO_HANDOFF_DATA_DIR: undefined,
+          CONTEXT_RELAY_DRY_RUN: "1",
+          CONTEXT_RELAY_THRESHOLD: "1000",
         },
       });
       assert.equal(stopRes.code, 0);
@@ -92,6 +94,7 @@ export async function testHooksAndHandoffScripts() {
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: hooksGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
       },
       async () => {
@@ -112,8 +115,46 @@ export async function runHooksAndHandoffSuiteBody() {
     },
   });
   assert.equal(enDeny.decision, "deny");
-  assert.ok(enDeny.reason.includes("[auto-handoff guard]"));
+  assert.ok(enDeny.reason.includes("[context-relay guard]"));
   assert.equal(/[\u4e00-\u9fff]/.test(enDeny.reason), false);
+
+  // Dual disable env var priority for guard-transcript.js
+  assert.equal(
+    inspectToolCall(
+      {
+        toolCall: {
+          name: "read_file",
+          args: { Path: "C:/Users/demo/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl" },
+        },
+      },
+      { env: { AUTO_HANDOFF_DISABLE: "1" } }
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    inspectToolCall(
+      {
+        toolCall: {
+          name: "read_file",
+          args: { Path: "C:/Users/demo/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl" },
+        },
+      },
+      { env: { CONTEXT_RELAY_DISABLE: "1" } }
+    ).decision,
+    "allow"
+  );
+  assert.equal(
+    inspectToolCall(
+      {
+        toolCall: {
+          name: "read_file",
+          args: { Path: "C:/Users/demo/.gemini/antigravity/brain/abc/.system_generated/logs/transcript.jsonl" },
+        },
+      },
+      { env: { CONTEXT_RELAY_DISABLE: "0", AUTO_HANDOFF_DISABLE: "1" } }
+    ).decision,
+    "deny"
+  );
 
   const zhDeny = inspectToolCall(
     {
@@ -739,7 +780,7 @@ export async function runHooksAndHandoffSuiteBody() {
       args: ["--help"],
     });
     assert.equal(handoffHelpRes.code, 0);
-    assert.ok(handoffHelpRes.stdout.includes("Antigravity Auto Handoff Runner"));
+    assert.ok(handoffHelpRes.stdout.includes("Antigravity Context Relay Runner"));
 
     const eqTemplateRes = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
       args: ["--resolve-prompt", "--template=coding-strict"],
@@ -769,7 +810,7 @@ export async function runHooksAndHandoffSuiteBody() {
       args: ["--help"],
     });
     assert.equal(symInstallHelp.code, 0);
-    assert.ok(symInstallHelp.stdout.includes("Antigravity Auto Handoff Installer"));
+    assert.ok(symInstallHelp.stdout.includes("Antigravity Context Relay Installer"));
 
     const symGuard = await runSubprocess(path.join(symRoot, "hooks", "guard-transcript.js"), {
       stdin: JSON.stringify({
@@ -826,7 +867,7 @@ export async function runHooksAndHandoffSuiteBody() {
   }
 
   // 4) install.mjs copy + bilingual locale sync + preserve config + presets + uninstall in temp target
-  const tmpTarget = path.join(makeTempDir("ah-inst-"), "auto-handoff");
+  const tmpTarget = path.join(makeTempDir("ah-inst-"), "context-relay");
   try {
     const res1 = installPlugin({ targetDir: tmpTarget, lang: "en" });
     assert.equal(res1.action, "copy");
@@ -863,7 +904,7 @@ export async function runHooksAndHandoffSuiteBody() {
     const updatedZh = JSON.parse(fs.readFileSync(path.join(tmpTarget, "config.json"), "utf8"));
     assert.equal(updatedZh.mode, "remind_only");
     assert.equal(updatedZh.language, "zh");
-    assert.ok(fs.readFileSync(path.join(tmpTarget, "rules", "AGENTS.md"), "utf8").includes("Auto Handoff 规则"));
+    assert.ok(fs.readFileSync(path.join(tmpTarget, "rules", "AGENTS.md"), "utf8").includes("Context Relay 规则"));
     assert.ok(fs.readFileSync(path.join(tmpTarget, "skills", "handoff", "SKILL.md"), "utf8").includes("续"));
     assert.equal(
       fs.readFileSync(path.join(tmpTarget, "plugin.json"), "utf8"),
@@ -1033,6 +1074,7 @@ export async function testHandoffEndToEndMockServer() {
       ],
       env: {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
         ANTIGRAVITY_LS_ADDRESS: lsAddr,
         ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
@@ -1052,7 +1094,11 @@ export async function testHandoffEndToEndMockServer() {
     assert.equal(outA.hasModelDigest, true);
 
     await withEnv(
-      { ANTIGRAVITY_GEMINI_DIR: fakeGemini, AUTO_HANDOFF_DATA_DIR: undefined },
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
       async () => {
         const chains = readJsonSafe(getChainsPath(), {});
         assert.ok(chains.nodes[oldIdA]);
@@ -1091,6 +1137,7 @@ export async function testHandoffEndToEndMockServer() {
       ],
       env: {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
         ANTIGRAVITY_LS_ADDRESS: lsAddr,
         ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
@@ -1289,6 +1336,7 @@ export async function testHandoffEndToEndMockServer() {
       ],
       env: {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
         ANTIGRAVITY_LS_ADDRESS: lsAddr,
         ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
@@ -1306,6 +1354,34 @@ export async function testHandoffEndToEndMockServer() {
     assert.ok(sentPrompt.includes("GENUINE_TURN_ONE_E2E"));
     assert.ok(sentPrompt.includes("GENUINE_TURN_TWO_E2E"));
     assert.equal(sentPrompt.includes("SEED_SHOULD_NOT_SNOWBALL"), false);
+
+    // Dual RECENT_USER_CHARS env priority: CONTEXT_RELAY_RECENT_USER_CHARS=0 overrides AUTO_HANDOFF_RECENT_USER_CHARS=5000
+    requests.length = 0;
+    const summaryCZero = path.join(scratchDirC, "handoff_summary_zero.md");
+    fs.writeFileSync(summaryCZero, "# Seamless Brief\nNo recent turns.", "utf8");
+    const runCZero = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: [
+        "--conversation-id",
+        oldIdC,
+        "--summary-file",
+        summaryCZero,
+        "--lang",
+        "en",
+        "--seamless",
+      ],
+      env: {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        CONTEXT_RELAY_RECENT_USER_CHARS: "0",
+        AUTO_HANDOFF_RECENT_USER_CHARS: "5000",
+        ANTIGRAVITY_LS_ADDRESS: lsAddr,
+        ANTIGRAVITY_CSRF_TOKEN: "mock-csrf-token",
+      },
+    });
+    assert.equal(runCZero.code, 0, runCZero.stderr);
+    const outCZero = JSON.parse(runCZero.stdout);
+    assert.equal(outCZero.recentUserMessagesIncluded, 0);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpRoot, { recursive: true, force: true });

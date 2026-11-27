@@ -1,4 +1,4 @@
-# Contributing to Antigravity Auto Handoff
+# Contributing to Antigravity Context Relay
 
 Thank you for contributing! Please keep the following project conventions in mind before opening a pull request.
 
@@ -6,7 +6,7 @@ Thank you for contributing! Please keep the following project conventions in min
 
 - **Zero External Dependencies**: All runtime code (`lib/`, `hooks/`, `mcp/`, `scripts/`, `sidecars/handoff/`) is pure Node.js ESM targeting **Node.js `>=20.0.0`**. Never add external `npm` runtime dependencies or require a build step.
 - **Optional `node:sqlite` with Fallback**: SQLite features (`lib/context-report.mjs`, `lib/history-index.mjs`) dynamically import `node:sqlite` (available on Node 22.5+) and must gracefully fall back to `transcript.jsonl` / streaming search when `node:sqlite` is unavailable (e.g. Node 20). Any SQLite-specific tests must also guard on `await import("node:sqlite").catch(() => null)`.
-- **Atomic File Writes & Locking**: Shared JSON state (`config.json`, `state.json`, `chains.json`, prompt `registry.json`) is stored under `~/.gemini/auto-handoff/` (overridable via `AUTO_HANDOFF_DATA_DIR`) and updated through `lib/file-lock.mjs`.
+- **Atomic File Writes & Locking**: Shared JSON state (`config.json`, `state.json`, `chains.json`, prompt `registry.json`) is stored under `~/.gemini/context-relay/` (overridable via `CONTEXT_RELAY_DATA_DIR` / `AUTO_HANDOFF_DATA_DIR`) and updated through `lib/file-lock.mjs`.
 
 ## Bilingual Isolation & Locale Sync
 
@@ -35,5 +35,5 @@ Run the full test suite with:
 npm test
 ```
 
-- All tests isolate writes into temporary directories via `ANTIGRAVITY_GEMINI_DIR` and `AUTO_HANDOFF_DATA_DIR`, so running `npm test` will never mutate your live `~/.gemini/auto-handoff/` config, state, chains, or digests.
+- All tests isolate writes into temporary directories via `ANTIGRAVITY_GEMINI_DIR`, `CONTEXT_RELAY_DATA_DIR`, and `AUTO_HANDOFF_DATA_DIR`, so running `npm test` will never mutate your live `~/.gemini/context-relay/` config, state, chains, or digests.
 - Static hygiene checks verify JSON validity, JS syntax (`node --check`), compiled Sidecar inline scripts (`vm.Script`), locale key parity, zero CJK in pure-English assets, and no machine-specific paths.

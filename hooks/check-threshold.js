@@ -21,14 +21,28 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_SUBAGENT_MODES = new Set(["codex_relay", "skip", "standard"]);
 
+function readDualEnv(env, primaryKey, legacyKey) {
+  const primary = String(env?.[primaryKey] ?? "").trim();
+  if (primary !== "") return primary;
+  return String(env?.[legacyKey] ?? "").trim();
+}
+
 export function resolveEffectiveSubagentMode(config = {}, env = process.env) {
-  const rawEnv = String(env?.AUTO_HANDOFF_SUBAGENT_MODE || "")
-    .trim()
-    .toLowerCase();
+  const rawEnv = readDualEnv(
+    env,
+    "CONTEXT_RELAY_SUBAGENT_MODE",
+    "AUTO_HANDOFF_SUBAGENT_MODE"
+  ).toLowerCase();
   if (VALID_SUBAGENT_MODES.has(rawEnv)) {
     return rawEnv;
   }
-  if (String(env?.AUTO_HANDOFF_ALLOW_SUBAGENTS || "").trim() === "1") {
+  if (
+    readDualEnv(
+      env,
+      "CONTEXT_RELAY_ALLOW_SUBAGENTS",
+      "AUTO_HANDOFF_ALLOW_SUBAGENTS"
+    ) === "1"
+  ) {
     return "standard";
   }
   if (VALID_SUBAGENT_MODES.has(config?.subagentMode)) {
@@ -80,13 +94,27 @@ export function evaluateHandoffTrigger({
   report,
   config,
   state = {},
-  envThresholdRaw = process.env.AUTO_HANDOFF_THRESHOLD,
+  envThresholdRaw = readDualEnv(
+    process.env,
+    "CONTEXT_RELAY_THRESHOLD",
+    "AUTO_HANDOFF_THRESHOLD"
+  ),
+  envSoftThresholdRaw = readDualEnv(
+    process.env,
+    "CONTEXT_RELAY_SOFT_THRESHOLD",
+    "AUTO_HANDOFF_SOFT_THRESHOLD"
+  ),
 }) {
   if (!report || report.error || typeof report.used_tokens !== "number") {
     return { shouldTrigger: false, reason: "no-report" };
   }
 
-  const resolved = resolveThreshold(report, config, envThresholdRaw);
+  const resolved = resolveThreshold(
+    report,
+    config,
+    envThresholdRaw,
+    envSoftThresholdRaw
+  );
   const prev = state[conversationId];
   if (prev?.handoffAt) {
     return { shouldTrigger: false, reason: "already-handed-off", resolved };
@@ -478,7 +506,16 @@ export function evaluateHookDecision({
   report,
   config,
   state = {},
-  envThresholdRaw = process.env.AUTO_HANDOFF_THRESHOLD,
+  envThresholdRaw = readDualEnv(
+    process.env,
+    "CONTEXT_RELAY_THRESHOLD",
+    "AUTO_HANDOFF_THRESHOLD"
+  ),
+  envSoftThresholdRaw = readDualEnv(
+    process.env,
+    "CONTEXT_RELAY_SOFT_THRESHOLD",
+    "AUTO_HANDOFF_SOFT_THRESHOLD"
+  ),
 }) {
   const hookEventName = String(payload?.hookEventName || "").trim();
   const isStop = hookEventName === "Stop";
@@ -505,6 +542,7 @@ export function evaluateHookDecision({
     config,
     state,
     envThresholdRaw,
+    envSoftThresholdRaw,
   });
 
   if (isStop && evalResult.triggerLevel === "soft") {
@@ -546,7 +584,13 @@ function outputEmpty() {
 }
 
 async function main() {
-  if (process.env.AUTO_HANDOFF_DISABLE === "1") {
+  if (
+    readDualEnv(
+      process.env,
+      "CONTEXT_RELAY_DISABLE",
+      "AUTO_HANDOFF_DISABLE"
+    ) === "1"
+  ) {
     outputEmpty();
     return;
   }
@@ -606,7 +650,9 @@ async function main() {
 
   const statePath = getStatePath();
   const legacyStatePath = getLegacyStatePath();
-  const isDryRun = process.env.AUTO_HANDOFF_DRY_RUN === "1";
+  const isDryRun =
+    readDualEnv(process.env, "CONTEXT_RELAY_DRY_RUN", "AUTO_HANDOFF_DRY_RUN") ===
+    "1";
   const state = fs.existsSync(statePath)
     ? readJsonSafe(statePath, {})
     : readJsonSafe(legacyStatePath, {});

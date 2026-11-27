@@ -26,16 +26,59 @@ export async function testStaticHygieneAndSyntax() {
     JSON.parse(fs.readFileSync(path.join(ROOT, rel), "utf8"));
   }
 
-  // Verify plugin.json package metadata fields & version parity
+  // Verify plugin.json package metadata fields, official 10-key whitelist & version parity
+  const OFFICIAL_PLUGIN_KEYS = new Set([
+    "name",
+    "displayName",
+    "description",
+    "version",
+    "logo",
+    "suggestedPrompts",
+    "author",
+    "homepage",
+    "repository",
+    "disabled",
+  ]);
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
   const rootPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, "plugin.json"), "utf8"));
   const enPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, "locales/en/plugin.json"), "utf8"));
   const zhPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, "locales/zh/plugin.json"), "utf8"));
+  const hooksJson = JSON.parse(fs.readFileSync(path.join(ROOT, "hooks.json"), "utf8"));
+  const mcpConfigJson = JSON.parse(fs.readFileSync(path.join(ROOT, "mcp_config.json"), "utf8"));
+  const sidecarJson = JSON.parse(fs.readFileSync(path.join(ROOT, "sidecars/handoff/sidecar.json"), "utf8"));
+  const sidecarPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "sidecars/handoff/package.json"), "utf8"));
 
+  assert.equal(rootPkg.name, "antigravity-context-relay");
   assert.equal(rootPkg.version, "2.1.0");
   assert.equal(rootPlugin.version, rootPkg.version);
   assert.equal(enPlugin.version, rootPkg.version);
   assert.equal(zhPlugin.version, rootPkg.version);
+  assert.equal(rootPlugin.name, "context-relay");
+  assert.equal(enPlugin.name, "context-relay");
+  assert.equal(zhPlugin.name, "context-relay");
+  for (const [label, manifest] of [
+    ["plugin.json", rootPlugin],
+    ["locales/en/plugin.json", enPlugin],
+    ["locales/zh/plugin.json", zhPlugin],
+  ]) {
+    for (const key of Object.keys(manifest)) {
+      assert.ok(
+        OFFICIAL_PLUGIN_KEYS.has(key),
+        `Unsupported top-level key "${key}" in ${label}`
+      );
+    }
+    assert.equal("title" in manifest, false, `Unexpected "title" key in ${label}`);
+    assert.equal("license" in manifest, false, `Unexpected "license" key in ${label}`);
+  }
+  assert.ok(hooksJson["context-relay"], 'hooks.json must contain "context-relay"');
+  assert.equal("auto-handoff" in hooksJson, false, 'hooks.json must not contain legacy "auto-handoff" key');
+  assert.ok(mcpConfigJson?.mcpServers?.["context-relay"], 'mcp_config.json must contain "context-relay"');
+  assert.equal("auto-handoff" in (mcpConfigJson?.mcpServers || {}), false, 'mcp_config.json must not contain legacy "auto-handoff" key');
+  assert.equal(sidecarJson.display_name, "Context Relay");
+  assert.equal(sidecarJson.ui_config?.display_name, "Context Relay");
+  assert.equal(sidecarJson.ui_config?.views?.[0]?.title, "Context Relay");
+  assert.equal(sidecarPkg.name, "context-relay-sidecar");
+  assert.equal(sidecarPkg.version, rootPkg.version);
   assert.equal(typeof zhPlugin.description, "string");
   assert.ok(/[\u4e00-\u9fff]/.test(zhPlugin.description), "Expected Chinese description in locales/zh/plugin.json");
 
@@ -211,6 +254,7 @@ export async function testStaticHygieneAndSyntax() {
   // Render assembled Sidecar HTML and compile its inline script via vm.Script
   const renderedHtml = renderSidecarHtml({ language: "en", dict: sidecarEn });
   assert.ok(renderedHtml.includes('<html lang="en">'));
+  assert.ok(renderedHtml.includes("<title>Context Relay</title>"));
   assert.ok(renderedHtml.includes("window.__AUTO_HANDOFF_I18N__"));
   assert.equal(renderedHtml.includes("/*__AUTO_HANDOFF_STYLES__*/"), false);
   assert.equal(renderedHtml.includes("/*__AUTO_HANDOFF_I18N_BOOTSTRAP__*/"), false);

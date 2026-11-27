@@ -902,7 +902,7 @@ export async function searchHandoffChain(args = {}) {
 // --- MCP JSON-RPC 2.0 Server -------------------------------------------------
 
 export const SERVER_INSTRUCTIONS = [
-  "Use auto-handoff transcript tools instead of guessing whenever the user asks about earlier turns/sessions, a handoff summary omits needed specifics, or the current conversation suffered native compaction.",
+  "Use Context Relay transcript tools instead of guessing whenever the user asks about earlier turns/sessions, a handoff summary omits needed specifics, or the current conversation suffered native compaction.",
   "Do NOT search transcripts for current repository code or file state—read workspace files directly.",
   "Recommended progressive funnel: 1) handoff_timeline (browse per-generation episode digests across a chain without guessing keywords, or view a session's turn skeleton) or handoff_list_chain; 2) handoff_search_chain / handoff_search (FTS5-indexed across digests, summaries, and transcripts, supporting scope='digests'|'all', types='chat_only', order='newest'); 3) handoff_slice on narrow line ranges.",
 ].join(" ");
@@ -1163,7 +1163,7 @@ export async function handleJsonRpcMessage(msg) {
               tools: {},
             },
             serverInfo: {
-              name: "auto-handoff",
+              name: "context-relay",
               version: readPackageVersion(),
             },
             instructions: SERVER_INSTRUCTIONS,

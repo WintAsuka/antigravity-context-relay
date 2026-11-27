@@ -39,7 +39,7 @@
 
 <!-- EPISODE_DIGEST -->
 ## Episode Digest (Archived Only — Not Injected Into Next Generation)
-> **Authoring Guide (~1,000–3,000 words)**: `handoff.mjs` automatically splits this block out, appends an objective line-number skeleton, and archives it under `~/.gemini/auto-handoff/digests/` for fast cross-generation search **without consuming the next session's context**. Focus strictly on **what happened in this specific generation**:
+> **Authoring Guide (~1,000–3,000 words)**: `handoff.mjs` automatically splits this block out, appends an objective line-number skeleton, and archives it under `~/.gemini/context-relay/digests/` for fast cross-generation search **without consuming the next session's context**. Focus strictly on **what happened in this specific generation**:
 - **Phase Progression**: Chronological arc of what was tackled and key turning points in this session.
 - **User Decisions & Pivots in This Generation**: Verbatim/key user instructions and sign-offs given during this session.
 - **Investigation Trail & Dead Ends**: Debugging steps, error symptoms, ruled-out paths, and root causes found.

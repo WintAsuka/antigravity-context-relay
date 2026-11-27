@@ -32,9 +32,11 @@ import { ROOT, makeTempDir, withEnv, runSubprocess } from "../helpers.mjs";
 export async function testMcpSearchSliceAndChain() {
   const fakeGemini = makeTempDir("ah-mcp-");
   const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevCrDataDir = process.env.CONTEXT_RELAY_DATA_DIR;
   const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.CONTEXT_RELAY_DATA_DIR;
     delete process.env.AUTO_HANDOFF_DATA_DIR;
     const oldId = "11111111-1111-1111-1111-111111111111";
     const newId = "22222222-2222-2222-2222-222222222222";
@@ -279,12 +281,17 @@ export async function testMcpSearchSliceAndChain() {
 
     const mcpRun = await runSubprocess(path.join(ROOT, "mcp", "history-server.mjs"), {
       stdin: rpcInput,
-      env: { ANTIGRAVITY_GEMINI_DIR: fakeGemini },
+      env: {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
     });
     assert.equal(mcpRun.code, 0);
     assert.equal(mcpRun.stderr.trim(), "");
     const rpcLines = mcpRun.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
     assert.equal(rpcLines.length, 6);
+    assert.equal(rpcLines[0].result.serverInfo?.name, "context-relay");
     assert.equal(typeof rpcLines[0].result.instructions, "string");
     assert.ok(rpcLines[0].result.instructions.includes("handoff_timeline"));
     assert.ok(rpcLines[0].result.instructions.includes("handoff_search_chain"));
@@ -627,6 +634,8 @@ export async function testMcpSearchSliceAndChain() {
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevCrDataDir === undefined) delete process.env.CONTEXT_RELAY_DATA_DIR;
+    else process.env.CONTEXT_RELAY_DATA_DIR = prevCrDataDir;
     if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
     else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
     fs.rmSync(fakeGemini, { recursive: true, force: true });
@@ -640,6 +649,7 @@ export async function testHistoryIndexV2AndSeamlessLineage() {
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
       },
       async () => {

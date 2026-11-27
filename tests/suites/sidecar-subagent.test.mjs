@@ -129,6 +129,7 @@ export async function testSubagentGuardCatalogAndCliWording() {
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: catGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
         ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
       },
@@ -209,6 +210,7 @@ export async function testSubagentGuardCatalogAndCliWording() {
       await withEnv(
         {
           ANTIGRAVITY_GEMINI_DIR: subGemini,
+          CONTEXT_RELAY_DATA_DIR: undefined,
           AUTO_HANDOFF_DATA_DIR: undefined,
         },
         async () => {
@@ -244,6 +246,13 @@ export async function testSubagentGuardCatalogAndCliWording() {
           assert.equal(
             resolveEffectiveSubagentMode({ subagentMode: "codex_relay" }, { AUTO_HANDOFF_SUBAGENT_MODE: "skip" }),
             "skip"
+          );
+          assert.equal(
+            resolveEffectiveSubagentMode(
+              { subagentMode: "codex_relay" },
+              { CONTEXT_RELAY_SUBAGENT_MODE: "standard", AUTO_HANDOFF_SUBAGENT_MODE: "skip" }
+            ),
+            "standard"
           );
           assert.equal(
             resolveEffectiveSubagentMode({ subagentMode: "codex_relay" }, { AUTO_HANDOFF_ALLOW_SUBAGENTS: "1" }),
@@ -381,20 +390,51 @@ export async function testSubagentGuardCatalogAndCliWording() {
           );
           writeConfig({ subagentMode: "codex_relay" });
 
-          // AUTO_HANDOFF_DISABLE=1 returns {} and writes no state
+          // CONTEXT_RELAY_DISABLE=1 / AUTO_HANDOFF_DISABLE=1 returns {} and CONTEXT_RELAY_DISABLE=0 overrides AUTO_HANDOFF_DISABLE=1
           const statePath = getStatePath();
           if (fs.existsSync(statePath)) fs.unlinkSync(statePath);
           const disabledRes = await runSubprocess(hookScript, {
             stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: rootId }),
             env: {
               ANTIGRAVITY_GEMINI_DIR: subGemini,
+              CONTEXT_RELAY_DATA_DIR: undefined,
               AUTO_HANDOFF_DATA_DIR: undefined,
-              AUTO_HANDOFF_THRESHOLD: "1000",
+              CONTEXT_RELAY_THRESHOLD: "1000",
               AUTO_HANDOFF_DISABLE: "1",
             },
           });
           assert.equal(disabledRes.code, 0);
           assert.deepEqual(JSON.parse(disabledRes.stdout), {});
+          assert.equal(fs.existsSync(statePath), false);
+
+          const disabledCrRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: rootId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              CONTEXT_RELAY_DATA_DIR: undefined,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              CONTEXT_RELAY_THRESHOLD: "1000",
+              CONTEXT_RELAY_DISABLE: "1",
+            },
+          });
+          assert.equal(disabledCrRes.code, 0);
+          assert.deepEqual(JSON.parse(disabledCrRes.stdout), {});
+          assert.equal(fs.existsSync(statePath), false);
+
+          const overrideDryRes = await runSubprocess(hookScript, {
+            stdin: JSON.stringify({ hookEventName: "PreInvocation", conversationId: rootId }),
+            env: {
+              ANTIGRAVITY_GEMINI_DIR: subGemini,
+              CONTEXT_RELAY_DATA_DIR: undefined,
+              AUTO_HANDOFF_DATA_DIR: undefined,
+              CONTEXT_RELAY_THRESHOLD: "1000",
+              CONTEXT_RELAY_DISABLE: "0",
+              AUTO_HANDOFF_DISABLE: "1",
+              CONTEXT_RELAY_DRY_RUN: "1",
+            },
+          });
+          assert.equal(overrideDryRes.code, 0);
+          assert.equal(JSON.parse(overrideDryRes.stdout).injectSteps.length, 1);
           assert.equal(fs.existsSync(statePath), false);
 
           // Main DB triggers and persists <stateDir>/state.json cleanly via lock
@@ -467,6 +507,7 @@ export async function testSidecarHandlers() {
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
       },
       async () => {
@@ -650,6 +691,7 @@ export async function testSubagentRelaySequenceAndCli() {
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
       },
       async () => {
@@ -712,6 +754,7 @@ export async function testSubagentRelaySequenceAndCli() {
           ],
           env: {
             ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+            CONTEXT_RELAY_DATA_DIR: undefined,
             AUTO_HANDOFF_DATA_DIR: undefined,
           },
         });

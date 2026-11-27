@@ -98,7 +98,16 @@ function resolveGuardLang(options = {}) {
   }
 }
 
+function isGuardDisabled(env = process.env) {
+  const primary = String(env?.CONTEXT_RELAY_DISABLE ?? "").trim();
+  if (primary !== "") return primary === "1";
+  return String(env?.AUTO_HANDOFF_DISABLE ?? "").trim() === "1";
+}
+
 export function inspectToolCall(payload = {}, options = {}) {
+  if (isGuardDisabled(options?.env || process.env)) {
+    return { decision: "allow" };
+  }
   const toolCall = payload.toolCall || {};
   const toolName = String(toolCall.name || "").trim();
   const args = toolCall.args || {};

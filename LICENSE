@@ -1,9 +1,9 @@
 MIT License
 
-Copyright (c) 2026 antigravity-auto-handoff contributors
+Copyright (c) 2026 antigravity-context-relay contributors
 
 Portions of context accounting (lib/context-report.mjs) and the sidecar
-monitor UI (sidecars/handoff/main.mjs, sidecars/handoff/index.html) are
+monitor UI (sidecars/handoff/main.mjs, sidecars/handoff/ui/*) are
 ported or derived from antigravity-desktop-context:
 Copyright (c) 2026 Dimitrios Ioannidis (MIT License)
 

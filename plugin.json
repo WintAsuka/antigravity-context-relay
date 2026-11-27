@@ -1,20 +1,18 @@
 {
-  "name": "auto-handoff",
-  "displayName": "Auto Handoff (Context Monitor & Continuation)",
-  "title": "Auto Handoff",
-  "description": "Live context window monitor, configurable dynamic handoff threshold, structured continuation conversations, and transcript search/slice MCP tools.",
+  "name": "context-relay",
+  "displayName": "Context Relay — Auto Handoff & Token Monitor",
+  "description": "Monitor live context window and token usage, replace opaque native compaction with configurable auto-handoff continuation chains for long-running tasks and subagents, and recall full session history via local FTS5 MCP tools.",
   "version": "2.1.0",
-  "license": "MIT",
   "author": "WintAsuka",
-  "homepage": "https://github.com/WintAsuka/antigravity-auto-handoff",
+  "homepage": "https://github.com/WintAsuka/antigravity-context-relay",
   "repository": {
     "type": "git",
-    "url": "https://github.com/WintAsuka/antigravity-auto-handoff"
+    "url": "https://github.com/WintAsuka/antigravity-context-relay"
   },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/handoff Generate a structured handoff summary and seamlessly open a continuation conversation",
     "Check current conversation context watermark and native compaction status",
-    "Open the Auto Handoff side panel to adjust trigger thresholds or summary templates"
+    "Open the Context Relay side panel to adjust handoff thresholds or summary templates"
   ]
 }

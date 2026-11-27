@@ -286,7 +286,7 @@
     AH.lastJson = '';
     liveDot.classList.remove('on');
     liveDot.title = t('topbar.idle');
-    modelNameEl.textContent = 'Auto Handoff';
+    modelNameEl.textContent = 'Context Relay';
     btnCopy.disabled = true;
     btnHandoff.disabled = true;
     tabMonitor.innerHTML = `<p class="empty">${esc(text)}</p>`;

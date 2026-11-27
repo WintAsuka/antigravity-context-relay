@@ -144,7 +144,7 @@ export function buildHandoffPrompt({
 
     if (templateName && ["explicit", "conversation", "chain"].includes(templateScope)) {
       lines.push(
-        `> - **本链总结模板**：\`${templateName}\`（后续 \`(续N)\` 将自动沿用此模板，可在 Auto Handoff 面板「总结模板」页随时调整）`
+        `> - **本链总结模板**：\`${templateName}\`（后续 \`(续N)\` 将自动沿用此模板，可在 Context Relay 面板「总结模板」页随时调整）`
       );
     }
 
@@ -174,7 +174,7 @@ export function buildHandoffPrompt({
 
   if (templateName && ["explicit", "conversation", "chain"].includes(templateScope)) {
     lines.push(
-      `> - **Chain Summary Template**: \`${templateName}\` (subsequent continuations automatically inherit this template; adjustable anytime in the Auto Handoff "Templates" tab)`
+      `> - **Chain Summary Template**: \`${templateName}\` (subsequent continuations automatically inherit this template; adjustable anytime in the Context Relay "Templates" tab)`
     );
   }
 
@@ -470,7 +470,7 @@ function runDryRun() {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log(`Antigravity Auto Handoff Runner
+    console.log(`Antigravity Context Relay Runner
 
 Usage:
   node scripts/handoff.mjs --summary-file <path> [options]
@@ -654,7 +654,9 @@ Options:
     }
   }
 
-  const envRecent = process.env.AUTO_HANDOFF_RECENT_USER_CHARS;
+  const envRecent =
+    String(process.env.CONTEXT_RELAY_RECENT_USER_CHARS || "").trim() ||
+    process.env.AUTO_HANDOFF_RECENT_USER_CHARS;
   const recentBudget =
     envRecent !== undefined &&
     envRecent !== "" &&

@@ -1,4 +1,4 @@
-# Auto Handoff 规则
+# Context Relay 规则
 
 1. 当当前对话收到 `[AUTO_HANDOFF_TRIGGERED]` 系统提示时（无论在回合开始、任务中途还是回合收尾触发）：
    - **立即原地暂停正在进行的原任务**（即使只做到一半，也不继续改代码、跑后续测试或长篇正文），读取并遵循 `handoff` skill（使用本次提示中指定的模板路径，或运行 `scripts/handoff.mjs --resolve-prompt` 获取当前对话链继承/生效的总结模板）。
@@ -10,7 +10,7 @@
    - 一旦该阶段告一段落或准备开启下一个大步骤前，主动按 `handoff` skill 完成总结、运行 `scripts/handoff.mjs` 并返回新对话链接，不等硬阈值强切。
 3. 当收到 `[AUTO_HANDOFF_REMINDER]` 或 `[AUTO_HANDOFF_SOFT_REMINDER]` 时：不自动建新对话；`[AUTO_HANDOFF_SOFT_REMINDER]` 允许先完成手头子任务收尾再于文末温和提示用户可按需 `/handoff`，`[AUTO_HANDOFF_REMINDER]` 则在回复结尾提醒用户水位已达硬阈值可运行 `/handoff`。
 4. **历史对话回查时机（何时主动翻旧记录，何时不要翻）**：
-   - **主动检索（禁止凭记忆猜测或直接答“未记录”）**：遇到以下任一情况，先用 `auto-handoff` MCP 工具查证再回答：
+   - **主动检索（禁止凭记忆猜测或直接答“未记录”）**：遇到以下任一情况，先用 `context-relay` MCP 工具（`handoff_*`）查证再回答：
      1. 用户追问过往轮次、早期原话、历史决策缘由、曾踩过的坑，或使用“之前 / 上次 / 最开始 / 还记得”等指代；
      2. 交接大总结对某处细节只做概括，而当前任务需要精确参数、代码片段、报错或约束；
      3. 当前对话疑因原生压缩（compacted）遗忘早期步骤，可对**当前会话 ID** 调 `handoff_search` 找回压前原文；
@@ -20,4 +20,4 @@
 5. **子代理扁平 Codex 接力协议（`[SUBAGENT_RELAY_REQUIRED]`）**：
    - 当 `subagentMode` 为 `"codex_relay"`（默认）时，子代理逼近阈值会暂停并输出携带 `[SUBAGENT_RELAY_REQUIRED]` 与 `<!-- AUTO_HANDOFF_SUBAGENT_RELAY prev=<S1> owner=<P> -->` 的 400–800 字 Codex 工作记忆卡片，严禁调用 `CreateConversation` 污染主对话列表。
    - 当父会话收到子代理发回的 `[SUBAGENT_RELAY_REQUIRED]` 时：不要把它视为任务失败或自己硬扛重写；请直接用原 `TypeName` / `Model` / `Workspace`（`Role` 追加 `(续1)` / `(续2)`）调用 `invoke_subagent` 派生同级兄弟子代理，把 `<!-- AUTO_HANDOFF_SUBAGENT_RELAY ... -->` 头部、Codex 卡片与 `handoff_search(conversationId="<S1>")` 回查锚点完整传给新子代理继续推进。如已生成新子代理 `S2`，可按需调用 `scripts/subagent-relay.mjs --conversation-id <S1> --next-id <S2> --owner-id <P>` 将独立 `subagent` 序列串入 `chains.json`。
-6. **用户配置、状态与宿主目录说明**：用户配置（`language`、阈值、`subagentMode` 等）与运行状态独立保存在 `~/.gemini/auto-handoff/config.json` 与 `~/.gemini/auto-handoff/state.json`（插件升级不覆盖；默认 `subagentMode: "codex_relay"` 让子代理走独立 Codex 接力序列而不污染主聊天列表，设为 `"skip"` 则完全跳过）。会话与日志探测同时支持 `antigravity`、`antigravity-cli` 与 `antigravity-ide`。
+6. **用户配置、状态与宿主目录说明**：用户配置（`language`、阈值、`subagentMode` 等）与运行状态独立保存在 `~/.gemini/context-relay/config.json` 与 `~/.gemini/context-relay/state.json`（自动从旧版 `~/.gemini/auto-handoff/` 无损迁移且插件升级不覆盖；默认 `subagentMode: "codex_relay"` 让子代理走独立 Codex 接力序列而不污染主聊天列表，设为 `"skip"` 则完全跳过）。会话与日志探测同时支持 `antigravity`、`antigravity-cli` 与 `antigravity-ide`。

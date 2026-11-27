@@ -1,5 +1,5 @@
 {
-  "topbar.title": "Auto Handoff",
+  "topbar.title": "Context Relay",
   "topbar.waitConnect": "等待连接",
   "topbar.live": "在线",
   "topbar.idle": "待机",
@@ -276,7 +276,7 @@
   "prompt.loadErr": "读取模板失败：{err}",
   "prompt.cloneDefaultName": "自定义模板",
   "prompt.cloneBadge": "新建自定义模板（未保存）",
-  "prompt.clonePathHint": "将保存至 ~/.gemini/auto-handoff/prompts/",
+  "prompt.clonePathHint": "将保存至 ~/.gemini/context-relay/prompts/",
   "prompt.cloneSuffix": "副本",
   "prompt.cloneDescDefault": "用户自定义场景模板",
   "prompt.cloneSaveBtn": "保存为新自定义模板",

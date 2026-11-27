@@ -1,7 +1,7 @@
 {
-  "name": "antigravity-auto-handoff",
+  "name": "antigravity-context-relay",
   "version": "2.1.0",
-  "description": "Standalone context monitor, automatic conversation handoff, and transcript search/slice MCP plugin for Google Antigravity.",
+  "description": "Monitor live context window and token usage, replace opaque native compaction with configurable auto-handoff continuation chains for long-running tasks and subagents, and recall full session history via local FTS5 MCP tools.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -15,9 +15,14 @@
   "keywords": [
     "antigravity",
     "antigravity-plugin",
+    "context-relay",
     "context-window",
-    "auto-handoff",
     "compaction",
+    "auto-handoff",
+    "token-monitor",
+    "long-running-agents",
+    "subagent",
+    "sqlite-fts5",
     "mcp",
     "sidecar"
   ]

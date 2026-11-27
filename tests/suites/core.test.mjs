@@ -30,9 +30,11 @@ import {
   getAppDirs,
   getConfigPath,
   getDataDir,
+  getLegacyAutoHandoffStateDir,
   getModelCatalogPath,
   getStatePath,
   inferAppDirFromPath,
+  migrateLegacyUserStateDir,
 } from "../../lib/paths.mjs";
 import {
   readJsonSafe,
@@ -193,6 +195,34 @@ export async function testConfigAndThresholds() {
     const rangeEnv = resolveThreshold(sampleReport, DEFAULT_CONFIG, "120000-150000");
     assert.equal(rangeEnv.softThreshold, 120000);
     assert.equal(rangeEnv.threshold, 150000);
+
+    // Dual env var priority: CONTEXT_RELAY_* overrides AUTO_HANDOFF_*, and AUTO_HANDOFF_* still works as fallback
+    await withEnv(
+      {
+        CONTEXT_RELAY_THRESHOLD: undefined,
+        AUTO_HANDOFF_THRESHOLD: "180000",
+        CONTEXT_RELAY_SOFT_THRESHOLD: undefined,
+        AUTO_HANDOFF_SOFT_THRESHOLD: "140000",
+      },
+      () => {
+        const legacyEnvRes = resolveThreshold(sampleReport, DEFAULT_CONFIG);
+        assert.equal(legacyEnvRes.threshold, 180000);
+        assert.equal(legacyEnvRes.softThreshold, 140000);
+      }
+    );
+    await withEnv(
+      {
+        CONTEXT_RELAY_THRESHOLD: "240000",
+        AUTO_HANDOFF_THRESHOLD: "180000",
+        CONTEXT_RELAY_SOFT_THRESHOLD: "190000",
+        AUTO_HANDOFF_SOFT_THRESHOLD: "140000",
+      },
+      () => {
+        const primaryEnvRes = resolveThreshold(sampleReport, DEFAULT_CONFIG);
+        assert.equal(primaryEnvRes.threshold, 240000);
+        assert.equal(primaryEnvRes.softThreshold, 190000);
+      }
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -201,6 +231,7 @@ export async function testConfigAndThresholds() {
 export async function testPromptLoader() {
   const fakeGemini = makeTempDir("ah-prompt-");
   const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevCrDataDir = process.env.CONTEXT_RELAY_DATA_DIR;
   const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   const customPath = path.join(ROOT, "prompts", "custom.md");
   const hadCustomBefore = fs.existsSync(customPath);
@@ -208,6 +239,7 @@ export async function testPromptLoader() {
 
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.CONTEXT_RELAY_DATA_DIR;
     delete process.env.AUTO_HANDOFF_DATA_DIR;
     if (hadCustomBefore) fs.unlinkSync(customPath);
 
@@ -370,6 +402,8 @@ export async function testPromptLoader() {
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevCrDataDir === undefined) delete process.env.CONTEXT_RELAY_DATA_DIR;
+    else process.env.CONTEXT_RELAY_DATA_DIR = prevCrDataDir;
     if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
     else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
     if (hadCustomBefore) {
@@ -385,9 +419,11 @@ export async function testContextReportAndFallback() {
   // 1) Synthetic transcript-only fallback test
   const fakeGemini = makeTempDir("ah-gemini-");
   const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevCrDataDir = process.env.CONTEXT_RELAY_DATA_DIR;
   const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.CONTEXT_RELAY_DATA_DIR;
     delete process.env.AUTO_HANDOFF_DATA_DIR;
     const convId = "11111111-2222-3333-4444-555555555555";
     const logsDir = path.join(fakeGemini, "antigravity", "brain", convId, ".system_generated", "logs");
@@ -415,6 +451,8 @@ export async function testContextReportAndFallback() {
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevCrDataDir === undefined) delete process.env.CONTEXT_RELAY_DATA_DIR;
+    else process.env.CONTEXT_RELAY_DATA_DIR = prevCrDataDir;
     if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
     else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
     fs.rmSync(fakeGemini, { recursive: true, force: true });
@@ -423,9 +461,11 @@ export async function testContextReportAndFallback() {
   // 2) Explicit db path under antigravity-cli/conversations/ resolves app_dir === "antigravity-cli"
   const cliGemini = makeTempDir("ah-cli-appdir-");
   const prevCliGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevCliCrDataDir = process.env.CONTEXT_RELAY_DATA_DIR;
   const prevCliDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
   try {
     process.env.ANTIGRAVITY_GEMINI_DIR = cliGemini;
+    delete process.env.CONTEXT_RELAY_DATA_DIR;
     delete process.env.AUTO_HANDOFF_DATA_DIR;
     const cliConvId = "66666666-7777-8888-9999-000000000001";
     const cliLogs = path.join(cliGemini, "antigravity-cli", "brain", cliConvId, ".system_generated", "logs");
@@ -443,6 +483,8 @@ export async function testContextReportAndFallback() {
   } finally {
     if (prevCliGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevCliGemini;
+    if (prevCliCrDataDir === undefined) delete process.env.CONTEXT_RELAY_DATA_DIR;
+    else process.env.CONTEXT_RELAY_DATA_DIR = prevCliCrDataDir;
     if (prevCliDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
     else process.env.AUTO_HANDOFF_DATA_DIR = prevCliDataDir;
     fs.rmSync(cliGemini, { recursive: true, force: true });
@@ -615,17 +657,20 @@ export async function testDecoupledPathsMigrationAndAppDirs() {
   const tmpRoot = makeTempDir("ah-v21-paths-");
   const fakeGemini = path.join(tmpRoot, "gemini");
   const customDataDir = path.join(tmpRoot, "custom-data");
+  const primaryDataDir = path.join(tmpRoot, "primary-data");
   try {
-    // 1) Default decoupled paths under <ANTIGRAVITY_GEMINI_DIR>/auto-handoff
+    // 1) Default decoupled paths under <ANTIGRAVITY_GEMINI_DIR>/context-relay
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: undefined,
         ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
         ANTIGRAVITY_CLI: undefined,
       },
       async () => {
-        const expectedBase = path.join(fakeGemini, "auto-handoff");
+        const expectedBase = path.join(fakeGemini, "context-relay");
+        assert.equal(getLegacyAutoHandoffStateDir(), path.join(fakeGemini, "auto-handoff"));
         assert.equal(getConfigPath(), path.join(expectedBase, "config.json"));
         assert.equal(getStatePath(), path.join(expectedBase, "state.json"));
         assert.equal(getDataDir(), path.join(expectedBase, "data"));
@@ -678,10 +723,11 @@ export async function testDecoupledPathsMigrationAndAppDirs() {
       }
     );
 
-    // 4) AUTO_HANDOFF_DATA_DIR override
+    // 4) Dual DATA_DIR priority: AUTO_HANDOFF_DATA_DIR fallback + CONTEXT_RELAY_DATA_DIR override
     await withEnv(
       {
         ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
         AUTO_HANDOFF_DATA_DIR: customDataDir,
         ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
       },
@@ -690,6 +736,20 @@ export async function testDecoupledPathsMigrationAndAppDirs() {
         assert.equal(getStatePath(), path.join(customDataDir, "state.json"));
         assert.equal(getDataDir(), path.join(customDataDir, "data"));
         assert.equal(getModelCatalogPath(), path.join(customDataDir, "data", "model-catalog.json"));
+      }
+    );
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        CONTEXT_RELAY_DATA_DIR: primaryDataDir,
+        AUTO_HANDOFF_DATA_DIR: customDataDir,
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
+      },
+      async () => {
+        assert.equal(getConfigPath(), path.join(primaryDataDir, "config.json"));
+        assert.equal(getStatePath(), path.join(primaryDataDir, "state.json"));
+        assert.equal(getDataDir(), path.join(primaryDataDir, "data"));
+        assert.equal(getModelCatalogPath(), path.join(primaryDataDir, "data", "model-catalog.json"));
       }
     );
 
@@ -730,12 +790,81 @@ export async function testDecoupledPathsMigrationAndAppDirs() {
     assert.equal(syncHelp.code, 0);
     assert.ok(syncHelp.stdout.includes("Sync static locale files"));
 
-    // 6) installPlugin migrates <targetDir>/config.json -> <geminiDir>/auto-handoff/config.json on standard global dir
+    // 6) Non-destructive migrateLegacyUserStateDir & readConfig auto-migration
+    const stateMigGemini = path.join(tmpRoot, "state-mig-gemini");
+    const legacyStateDir = path.join(stateMigGemini, "auto-handoff");
+    const targetStateDir = path.join(stateMigGemini, "context-relay");
+    fs.mkdirSync(path.join(legacyStateDir, "digests"), { recursive: true });
+    fs.mkdirSync(path.join(legacyStateDir, "prompts"), { recursive: true });
+    writeJsonAtomic(path.join(legacyStateDir, "config.json"), {
+      language: "zh",
+      softBudgetRatio: 0.87,
+      budgetRatio: 0.93,
+      fixedSoftThresholdTokens: 301176,
+      fixedThresholdTokens: 320000,
+      handoffOnCompacted: false,
+      seamlessMode: true,
+      autoArchivePrevious: false,
+    });
+    writeJsonAtomic(path.join(legacyStateDir, "state.json"), { old: { lastTokens: 1234 } });
+    writeJsonAtomic(path.join(legacyStateDir, "chains.json"), { version: 1, nodes: { a: { id: "legacy" } } });
+    fs.writeFileSync(path.join(legacyStateDir, "digests", "d1.md"), "# Digest 1\n", "utf8");
+    fs.writeFileSync(path.join(legacyStateDir, "prompts", "custom.md"), "# Custom Prompt\n", "utf8");
+    fs.writeFileSync(path.join(legacyStateDir, "state.json.lock"), "lock", "utf8");
+    fs.writeFileSync(path.join(legacyStateDir, "history-index.db-wal"), "wal", "utf8");
+    fs.writeFileSync(path.join(legacyStateDir, "history-index.db-shm"), "shm", "utf8");
+
+    // Pre-populate chains.json in targetDir to verify existing target files are NEVER overwritten
+    fs.mkdirSync(targetStateDir, { recursive: true });
+    writeJsonAtomic(path.join(targetStateDir, "chains.json"), { version: 1, nodes: { existing: true } });
+
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: stateMigGemini,
+        CONTEXT_RELAY_DATA_DIR: undefined,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+      async () => {
+        const autoReadCfg = readConfig();
+        assert.equal(autoReadCfg.language, "zh");
+        assert.equal(autoReadCfg.softBudgetRatio, 0.87);
+        assert.equal(autoReadCfg.budgetRatio, 0.93);
+        assert.equal(autoReadCfg.fixedSoftThresholdTokens, 301176);
+        assert.equal(autoReadCfg.fixedThresholdTokens, 320000);
+        assert.equal(autoReadCfg.handoffOnCompacted, false);
+        assert.equal(autoReadCfg.seamlessMode, true);
+        assert.equal(autoReadCfg.autoArchivePrevious, false);
+
+        assert.ok(fs.existsSync(path.join(targetStateDir, "config.json")));
+        assert.ok(fs.existsSync(path.join(targetStateDir, "state.json")));
+        assert.ok(fs.existsSync(path.join(targetStateDir, "digests", "d1.md")));
+        assert.ok(fs.existsSync(path.join(targetStateDir, "prompts", "custom.md")));
+        assert.equal(fs.existsSync(path.join(targetStateDir, "state.json.lock")), false);
+        assert.equal(fs.existsSync(path.join(targetStateDir, "history-index.db-wal")), false);
+        assert.equal(fs.existsSync(path.join(targetStateDir, "history-index.db-shm")), false);
+        assert.deepEqual(
+          JSON.parse(fs.readFileSync(path.join(targetStateDir, "chains.json"), "utf8")),
+          { version: 1, nodes: { existing: true } }
+        );
+        // Legacy backup directory remains untouched
+        assert.ok(fs.existsSync(path.join(legacyStateDir, "config.json")));
+        const secondMig = migrateLegacyUserStateDir();
+        assert.equal(secondMig.migrated, false);
+        assert.deepEqual(secondMig.copied, []);
+      }
+    );
+
+    // 7) installPlugin migrates legacy ~/.gemini/auto-handoff/ + removes legacy plugins/auto-handoff on standard global install
     const migGemini = path.join(tmpRoot, "mig-gemini");
-    const stdTarget = path.join(migGemini, "config", "plugins", "auto-handoff");
-    const userConfigPath = path.join(migGemini, "auto-handoff", "config.json");
-    fs.mkdirSync(stdTarget, { recursive: true });
-    writeJsonAtomic(path.join(stdTarget, "config.json"), {
+    const stdTarget = path.join(migGemini, "config", "plugins", "context-relay");
+    const legacyPluginDir = path.join(migGemini, "config", "plugins", "auto-handoff");
+    const legacyUserDir = path.join(migGemini, "auto-handoff");
+    const userConfigPath = path.join(migGemini, "context-relay", "config.json");
+    fs.mkdirSync(legacyPluginDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyPluginDir, "stale.txt"), "old plugin", "utf8");
+    fs.mkdirSync(path.join(legacyUserDir, "digests"), { recursive: true });
+    fs.writeFileSync(path.join(legacyUserDir, "digests", "old.md"), "# Old Digest\n", "utf8");
+    writeJsonAtomic(path.join(legacyUserDir, "config.json"), {
       language: "en",
       mode: "continue",
       thresholdMode: "budget_ratio",
@@ -754,6 +883,10 @@ export async function testDecoupledPathsMigrationAndAppDirs() {
       lang: "zh",
     });
     assert.equal(migRes.configPath, path.resolve(userConfigPath));
+    assert.equal(migRes.legacyPluginDirRemoved, true);
+    assert.equal(fs.existsSync(legacyPluginDir), false);
+    assert.ok(fs.existsSync(path.join(migGemini, "context-relay", "digests", "old.md")));
+    assert.ok(fs.existsSync(path.join(legacyUserDir, "config.json")));
     assert.ok(fs.existsSync(userConfigPath));
     const migratedCfg = JSON.parse(fs.readFileSync(userConfigPath, "utf8"));
     assert.equal(migratedCfg.language, "zh");
@@ -767,7 +900,7 @@ export async function testDecoupledPathsMigrationAndAppDirs() {
     assert.equal(migratedCfg.subagentMode, "codex_relay");
     assert.equal(migratedCfg.skipSubagents, false);
 
-    // Custom --target remains completely isolated from <geminiDir>/auto-handoff/config.json
+    // Custom --target remains completely isolated from <geminiDir>/context-relay/config.json
     const customTarget = path.join(tmpRoot, "custom-plugin-target");
     installPlugin({
       targetDir: customTarget,

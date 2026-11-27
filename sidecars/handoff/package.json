@@ -1,6 +1,6 @@
 {
-  "name": "auto-handoff-sidecar",
-  "version": "2.0.0",
+  "name": "context-relay-sidecar",
+  "version": "2.1.0",
   "type": "module",
   "private": true
 }

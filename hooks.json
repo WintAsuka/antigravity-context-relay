@@ -1,5 +1,5 @@
 {
-  "auto-handoff": {
+  "context-relay": {
     "PreInvocation": [
       {
         "type": "command",

@@ -2,16 +2,16 @@
   "command": "node",
   "args": ["main.mjs"],
   "restart_policy": "always",
-  "display_name": "Auto Handoff & Context",
-  "description": "Live context window monitor, configurable dynamic handoff threshold, and summary prompt editor for the open conversation.",
+  "display_name": "Context Relay",
+  "description": "Live context window monitor, configurable dynamic handoff thresholds, and summary template editor for Context Relay.",
   "has_web_ui": true,
   "ui_config": {
-    "display_name": "Auto Handoff & Context",
+    "display_name": "Context Relay",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "Auto Handoff"
+        "title": "Context Relay"
       }
     ]
   }

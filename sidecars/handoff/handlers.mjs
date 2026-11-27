@@ -1,4 +1,4 @@
-// Route handlers, security validation, and HTML renderer for the Auto Handoff sidecar.
+// Route handlers, security validation, and HTML renderer for the Context Relay sidecar.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

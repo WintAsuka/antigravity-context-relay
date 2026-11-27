@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Antigravity Auto Handoff** are documented in this file.
+All notable changes to **Antigravity Context Relay** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.1.0] - 2026-11-27
 
 ### Added
-- Decoupled user configuration, runtime state, handoff chains, episode digests, custom prompt templates, FTS5 history index, and model catalog under `~/.gemini/auto-handoff/` (with automatic legacy migration and `AUTO_HANDOFF_DATA_DIR` override) so plugin updates never overwrite user data.
+- Rebranded plugin to **Antigravity Context Relay** (`context-relay`) with non-destructive automatic migration from legacy `~/.gemini/auto-handoff/` to `~/.gemini/context-relay/`, legacy plugin folder cleanup on global install, and full dual env var compatibility (`CONTEXT_RELAY_*` with `AUTO_HANDOFF_*` fallback).
+- Decoupled user configuration, runtime state, handoff chains, episode digests, custom prompt templates, FTS5 history index, and model catalog under `~/.gemini/context-relay/` so plugin updates never overwrite user data.
 - Cross-process advisory file locking (`lib/file-lock.mjs`) and atomic temp-file writes (`writeJsonAtomic`, `writeTextAtomic`, `updateJsonLocked`) across config, state, chains, and registry updates.
 - Multi-app path detection (`antigravity`, `antigravity-cli`, `antigravity-ide`) across session transcript discovery, SQLite database lookup, and model catalog resolution.
 - Isolated subagent flat Codex relay sequence (`subagentMode: "codex_relay"` default and `scripts/subagent-relay.mjs`) so subagents relay through sibling handoffs without creating top-level conversations.
@@ -25,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.0.0] - 2026-11-26
 
 ### Added
-- Initial release of **Antigravity Auto Handoff** with zero external runtime dependencies.
+- Initial release of **Antigravity Context Relay** (formerly Antigravity Auto Handoff) with zero external runtime dependencies.
 - Live context window monitor side panel featuring a 100-dot 1% usage grid, 14-category breakdown, checkpoint status, context file list, and CLI-compatible text report export.
 - Configurable **Soft Advisory → Hard Takeover** dual-watermark trigger zones (`budget_ratio`, `limit_ratio`, `fixed`, and `modelOverrides`) enforced by `PreInvocation` and `Stop` hooks.
 - FTS5 dual-zone digest history index, persistent lineage registry (`chains.json`), `PreToolUse` full-transcript read guard, and `handoff_*` MCP tools (`handoff_timeline`, `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, `handoff_slice`).

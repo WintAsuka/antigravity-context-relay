@@ -1,4 +1,4 @@
-// Sidecar backend entrypoint for the Auto Handoff & Context panel.
+// Sidecar backend entrypoint for the Context Relay panel.
 //
 // Serves the panel UI, /api/report (live context usage + handoff threshold +
 // transcript/state metadata), /api/config, /api/prompt, and /api/chains endpoints.
@@ -85,7 +85,7 @@ async function refreshCatalog() {
       writeJsonAtomic(catalogPath, catalog);
     }
   } catch (err) {
-    console.error('[auto-handoff] model catalog unavailable, using built-in limits:', err.message);
+    console.error('[context-relay] model catalog unavailable, using built-in limits:', err.message);
   }
 }
 

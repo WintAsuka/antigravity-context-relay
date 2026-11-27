@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "auto-handoff": {
+    "context-relay": {
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/mcp/history-server.mjs"

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeConfig, normalizeLanguage } from "../lib/config.mjs";
 import { writeJsonAtomic } from "../lib/file-lock.mjs";
 import { syncStaticLocaleFiles } from "../lib/i18n.mjs";
-import { isMainEntry } from "../lib/paths.mjs";
+import { isMainEntry, migrateLegacyUserStateDir } from "../lib/paths.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ROOT = path.resolve(__dirname, "..");
@@ -55,10 +55,10 @@ export function resolvePluginTargetDir(argv = process.argv.slice(2), env = proce
   }
   const isWorkspace = argv.includes("--workspace") || argv.includes("-w");
   if (isWorkspace) {
-    return path.join(process.cwd(), ".gemini", "plugins", "auto-handoff");
+    return path.join(process.cwd(), ".gemini", "plugins", "context-relay");
   }
   const geminiDir = env.ANTIGRAVITY_GEMINI_DIR || path.join(os.homedir(), ".gemini");
-  return path.join(geminiDir, "config", "plugins", "auto-handoff");
+  return path.join(geminiDir, "config", "plugins", "context-relay");
 }
 
 function copyFilteredDir(srcDir, destDir) {
@@ -110,19 +110,31 @@ export function installPlugin({
     String(env?.ANTIGRAVITY_GEMINI_DIR || "").trim() ||
     path.join(os.homedir(), ".gemini");
   const stdPluginDir = path.resolve(
+    path.join(geminiDir, "config", "plugins", "context-relay")
+  );
+  const legacyPluginDir = path.resolve(
     path.join(geminiDir, "config", "plugins", "auto-handoff")
   );
   const resolvedTargetDir = path.resolve(targetDir);
+  const isStandardGlobalInstall = resolvedTargetDir === stdPluginDir;
   const explicitUserConfig = String(userConfigPath || "").trim();
   const useUserStateConfig = Boolean(
-    explicitUserConfig || resolvedTargetDir === stdPluginDir
+    explicitUserConfig || isStandardGlobalInstall
   );
+
+  let legacyMigration = null;
+  if (!dryRun && isStandardGlobalInstall && !explicitUserConfig) {
+    legacyMigration = migrateLegacyUserStateDir({
+      targetDir: path.join(geminiDir, "context-relay"),
+      legacyDir: path.join(geminiDir, "auto-handoff"),
+    });
+  }
 
   const configSrc = path.join(sourceRoot, "config.json");
   const configDest = path.join(targetDir, "config.json");
   const resolvedConfigPath = useUserStateConfig
     ? path.resolve(
-        explicitUserConfig || path.join(geminiDir, "auto-handoff", "config.json")
+        explicitUserConfig || path.join(geminiDir, "context-relay", "config.json")
       )
     : configDest;
 
@@ -136,10 +148,16 @@ export function installPlugin({
   const existingUserCfg = useUserStateConfig
     ? readJsonObjIfExists(resolvedConfigPath)
     : null;
+  const legacyPluginCfgPath =
+    isStandardGlobalInstall && legacyPluginDir !== resolvedTargetDir
+      ? path.join(legacyPluginDir, "config.json")
+      : "";
   const legacyDestCfg =
-    !targetIsSymlink && path.resolve(configDest) !== path.resolve(resolvedConfigPath)
+    (!targetIsSymlink &&
+    path.resolve(configDest) !== path.resolve(resolvedConfigPath)
       ? readJsonObjIfExists(configDest)
-      : null;
+      : null) ||
+    (legacyPluginCfgPath ? readJsonObjIfExists(legacyPluginCfgPath) : null);
   const existingCfg = useUserStateConfig
     ? existingUserCfg || legacyDestCfg
     : readJsonObjIfExists(configDest);
@@ -184,6 +202,32 @@ export function installPlugin({
     return "";
   };
 
+  const cleanupLegacyPluginDir = () => {
+    if (
+      dryRun ||
+      !isStandardGlobalInstall ||
+      legacyPluginDir === resolvedTargetDir ||
+      !pathExistsOrSymlink(legacyPluginDir)
+    ) {
+      return {};
+    }
+    try {
+      fs.rmSync(legacyPluginDir, { recursive: true, force: true });
+      if (pathExistsOrSymlink(legacyPluginDir)) {
+        return {
+          legacyPluginDirRemoved: false,
+          legacyPluginDirWarning: `Legacy plugin directory still exists at ${legacyPluginDir}; please remove it manually after restarting Antigravity.`,
+        };
+      }
+      return { legacyPluginDirRemoved: true };
+    } catch (err) {
+      return {
+        legacyPluginDirRemoved: false,
+        legacyPluginDirWarning: `Could not remove legacy plugin directory ${legacyPluginDir} (${err?.code || err?.message || "locked"}); please remove it manually after restarting Antigravity.`,
+      };
+    }
+  };
+
   if (link) {
     if (useUserStateConfig) {
       persistUserConfig();
@@ -196,12 +240,15 @@ export function installPlugin({
       const linkType = process.platform === "win32" ? "junction" : "dir";
       fs.symlinkSync(sourceRoot, targetDir, linkType);
     }
+    const legacyCleanup = cleanupLegacyPluginDir();
     return {
       action: "link",
       sourceRoot,
       targetDir,
       configPath: resolvedConfigPath,
       language: effectiveLang,
+      ...(legacyMigration ? { legacyMigration } : {}),
+      ...legacyCleanup,
       dryRun,
     };
   }
@@ -292,6 +339,7 @@ export function installPlugin({
   if (!dryRun) {
     syncStaticLocaleFiles(targetDir, effectiveLang, { allowGitRepo: false });
   }
+  const legacyCleanup = cleanupLegacyPluginDir();
 
   return {
     action: "copy",
@@ -300,6 +348,8 @@ export function installPlugin({
     configPath: resolvedConfigPath,
     language: effectiveLang,
     copied,
+    ...(legacyMigration ? { legacyMigration } : {}),
+    ...legacyCleanup,
     dryRun,
   };
 }
@@ -320,7 +370,7 @@ function parseLangArg(argv) {
 function main() {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(`Antigravity Auto Handoff Installer
+    console.log(`Antigravity Context Relay Installer
 
 Usage:
   node scripts/install.mjs [options]
@@ -329,7 +379,7 @@ Options:
   --lang <en|zh>    Set plugin language & materialize matching plugin.json / AGENTS.md / SKILL.md (default: en)
   --link            Symlink/Junction plugin directory to this repo (live dev sync)
   --force           Overwrite existing config.json when copying
-  --workspace, -w   Install into ./.gemini/plugins/auto-handoff instead of global
+  --workspace, -w   Install into ./.gemini/plugins/context-relay instead of global
   --target <dir>    Custom target plugin directory
   --uninstall       Remove installed plugin directory
   --dry-run         Preview actions without touching disk`);
