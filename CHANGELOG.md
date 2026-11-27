@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to **Antigravity Auto Handoff** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.1.0] - 2026-11-27
+
+### Added
+- Decoupled user configuration, runtime state, handoff chains, episode digests, custom prompt templates, FTS5 history index, and model catalog under `~/.gemini/auto-handoff/` (with automatic legacy migration and `AUTO_HANDOFF_DATA_DIR` override) so plugin updates never overwrite user data.
+- Cross-process advisory file locking (`lib/file-lock.mjs`) and atomic temp-file writes (`writeJsonAtomic`, `writeTextAtomic`, `updateJsonLocked`) across config, state, chains, and registry updates.
+- Multi-app path detection (`antigravity`, `antigravity-cli`, `antigravity-ide`) across session transcript discovery, SQLite database lookup, and model catalog resolution.
+- Isolated subagent flat Codex relay sequence (`subagentMode: "codex_relay"` default and `scripts/subagent-relay.mjs`) so subagents relay through sibling handoffs without creating top-level conversations.
+- Schema v2 incremental SQLite FTS5 history index (`lib/history-index.mjs`) with orphan GC cleanup, SQL `step_type` pushdown filtering, and chronological sort options.
+- Modular Sidecar UI architecture (`sidecars/handoff/handlers.mjs` and `sidecars/handoff/ui/*`) with `Host` / `Origin` / `Content-Type` request validation and live UI previews.
+- GitHub Actions CI matrix across Ubuntu, macOS, and Windows on Node.js 20, 22, and 24.
+- `CONTRIBUTING.md`, `scripts/sync-locales.mjs`, `.gitattributes`, side panel preview screenshots, and modularized test suites (`tests/helpers.mjs` and `tests/suites/*.test.mjs`).
+
+### Changed
+- Expanded `hooks/guard-transcript.js` and `lib/context-report.mjs` catalog and protobuf resilience across Antigravity builds and fallback transcript streams.
+- Updated `locales/zh/plugin.json` with a localized Chinese `description` and kept static English/Chinese assets synchronized via `scripts/sync-locales.mjs`.
+
+## [2.0.0] - 2026-11-26
+
+### Added
+- Initial release of **Antigravity Auto Handoff** with zero external runtime dependencies.
+- Live context window monitor side panel featuring a 100-dot 1% usage grid, 14-category breakdown, checkpoint status, context file list, and CLI-compatible text report export.
+- Configurable **Soft Advisory → Hard Takeover** dual-watermark trigger zones (`budget_ratio`, `limit_ratio`, `fixed`, and `modelOverrides`) enforced by `PreInvocation` and `Stop` hooks.
+- FTS5 dual-zone digest history index, persistent lineage registry (`chains.json`), `PreToolUse` full-transcript read guard, and `handoff_*` MCP tools (`handoff_timeline`, `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, `handoff_slice`).
+- Full English and Chinese bilingual isolation (`locales/en/` vs `locales/zh/`, `prompts/` vs `prompts/zh/`, `sidecars/handoff/locales/{en,zh}.json`) with a live `EN/ZH` UI switcher and `--lang` installer flag.
+- Codex-style `seamlessMode` (`codex-seamless` template) and safe `autoArchivePrevious` lifecycle support.

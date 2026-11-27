@@ -6,6 +6,19 @@
 
 **设立目标**：全面提升 Antigravity 在**长程复杂任务托管**中的稳定性与可控性。把容易在单会话内被原生强制压缩摧毁的跨阶段长任务（累计 **2M–3M+ tokens** 的任务链），拆解为可预览、可接力、不丢约束的干净会话链（`<原标题> (续1)` → `(续2)` → …），让挂机跑长任务时既能“放手去干别的”，又不用担心中途失忆脱轨。
 
+## 界面预览
+
+<table>
+  <tr>
+    <th align="center">上下文监控与双水位进度条</th>
+    <th align="center">交接链谱系与 FTS5 历史检索</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshot-monitor.png" alt="Auto Handoff 上下文监控侧边栏" width="380"></td>
+    <td align="center"><img src="assets/screenshot-history.png" alt="Auto Handoff 历史链与 FTS5 检索侧边栏" width="380"></td>
+  </tr>
+</table>
+
 ## 为什么用 Auto Handoff（与原生压缩对比）
 
 | 对比维度 | Antigravity 原生自动压缩 | Antigravity Auto Handoff |

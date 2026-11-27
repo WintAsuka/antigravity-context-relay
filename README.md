@@ -6,6 +6,19 @@ A **standalone, zero-dependency** context monitor, dynamic auto-handoff controll
 
 **Project Goal**: Make **long-running autonomous task execution** in Antigravity reliable across **multi-million-token workflows (2M–3M+ cumulative tokens)**. Instead of letting Antigravity's opaque native compaction overwrite earlier context mid-run and derail multi-phase work, Auto Handoff turns long tasks into a clean, inspectable chain of continuation sessions (`<Title> (Part 2)` → `(Part 3)` → … in English, or `<Title> (续1)` → `(续2)` → … in Chinese) so unattended runs stay on track.
 
+## Preview
+
+<table>
+  <tr>
+    <th align="center">Context Monitor &amp; Dual Watermark</th>
+    <th align="center">Chain History &amp; FTS5 Search</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshot-monitor.png" alt="Auto Handoff Context Monitor Side Panel" width="380"></td>
+    <td align="center"><img src="assets/screenshot-history.png" alt="Auto Handoff Chain History and FTS5 Search Side Panel" width="380"></td>
+  </tr>
+</table>
+
 ## Why Auto Handoff (vs. Native Compaction)
 
 | Dimension | Antigravity Native Compaction | Antigravity Auto Handoff |

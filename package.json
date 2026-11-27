@@ -1,6 +1,6 @@
 {
   "name": "antigravity-auto-handoff",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Standalone context monitor, automatic conversation handoff, and transcript search/slice MCP plugin for Google Antigravity.",
   "type": "module",
   "license": "MIT",

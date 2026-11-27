@@ -1,0 +1,785 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+import {
+  DEFAULT_CONFIG,
+  normalizeLanguage,
+  normalizeConfig,
+  readConfig,
+  writeConfig,
+  resolveThreshold,
+} from "../../lib/config.mjs";
+import {
+  BUILTIN_PRESETS,
+  GLOBAL_OVERRIDE_SENTINEL,
+  getActivePromptInfo,
+  readPromptRegistry,
+  savePromptTemplate,
+  selectPromptTemplate,
+  bindConversationTemplate,
+  deletePromptTemplate,
+  saveCustomPrompt,
+  resetCustomPrompt,
+} from "../../lib/prompt-loader.mjs";
+import { generateContextReport } from "../../lib/context-report.mjs";
+import { recordHandoffLink } from "../../lib/chains.mjs";
+import {
+  findConversationDb,
+  findTranscriptPaths,
+  getAppDirs,
+  getConfigPath,
+  getDataDir,
+  getModelCatalogPath,
+  getStatePath,
+  inferAppDirFromPath,
+} from "../../lib/paths.mjs";
+import {
+  readJsonSafe,
+  updateJsonLocked,
+  withFileLock,
+  writeJsonAtomic,
+} from "../../lib/file-lock.mjs";
+import { syncStaticLocaleFiles } from "../../lib/i18n.mjs";
+import { installPlugin } from "../../scripts/install.mjs";
+import { parseLangArg } from "../../scripts/sync-locales.mjs";
+import {
+  ROOT,
+  makeTempDir,
+  withEnv,
+  pbBytes,
+  pbStr,
+  pbInt,
+  runSubprocess,
+} from "../helpers.mjs";
+
+export async function testConfigAndThresholds() {
+  assert.equal(DEFAULT_CONFIG.language, "en");
+  assert.equal(DEFAULT_CONFIG.mode, "continue");
+  assert.equal(DEFAULT_CONFIG.thresholdMode, "budget_ratio");
+  assert.equal(DEFAULT_CONFIG.softBudgetRatio, 0.8);
+  assert.equal(DEFAULT_CONFIG.budgetRatio, 0.9);
+  assert.equal(DEFAULT_CONFIG.fixedSoftThresholdTokens, 160000);
+  assert.equal(DEFAULT_CONFIG.fixedThresholdTokens, 200000);
+  assert.equal(DEFAULT_CONFIG.seamlessMode, false);
+  assert.equal(DEFAULT_CONFIG.autoArchivePrevious, false);
+
+  assert.equal(normalizeLanguage(undefined), "en");
+  assert.equal(normalizeLanguage(""), "en");
+  assert.equal(normalizeLanguage("en-US"), "en");
+  assert.equal(normalizeLanguage("zh"), "zh");
+  assert.equal(normalizeLanguage("zh-CN"), "zh");
+  assert.equal(normalizeLanguage("fr"), "en");
+
+  const tmpDir = makeTempDir("ah-cfg-");
+  try {
+    const cfgPath = path.join(tmpDir, "config.json");
+    const saved = writeConfig(
+      {
+        language: "zh",
+        mode: "remind_only",
+        softBudgetRatio: 0.72,
+        budgetRatio: 0.85,
+        seamlessMode: true,
+        autoArchivePrevious: true,
+        modelOverrides: {
+          "claude-opus": 320000,
+          "gemini-pro": { soft: 260000, hard: 300000 },
+        },
+      },
+      cfgPath
+    );
+    assert.equal(saved.language, "zh");
+    assert.equal(saved.mode, "remind_only");
+    assert.equal(saved.softBudgetRatio, 0.72);
+    assert.equal(saved.budgetRatio, 0.85);
+    assert.equal(saved.seamlessMode, true);
+    assert.equal(saved.autoArchivePrevious, true);
+    assert.deepEqual(saved.modelOverrides["gemini-pro"], { soft: 260000, hard: 300000 });
+    const loaded = readConfig(cfgPath);
+    assert.deepEqual(loaded, saved);
+
+    // Invalid values fall back safely and soft <= hard is enforced
+    const norm = normalizeConfig({
+      language: "unknown",
+      mode: "replace_delete",
+      softBudgetRatio: 0.95,
+      budgetRatio: 5,
+      seamlessMode: "yes",
+      autoArchivePrevious: 1,
+    });
+    assert.equal(norm.language, "en");
+    assert.equal(norm.mode, "continue");
+    assert.equal(norm.budgetRatio, 0.9);
+    assert.equal(norm.softBudgetRatio, 0.9);
+    assert.equal(norm.seamlessMode, false);
+    assert.equal(norm.autoArchivePrevious, false);
+
+    // Legacy single-point config compatibility
+    const legacy = normalizeConfig({ budgetRatio: 0.75 });
+    assert.equal(legacy.language, "en");
+    assert.equal(legacy.budgetRatio, 0.75);
+    assert.equal(legacy.softBudgetRatio, 0.75);
+    assert.equal(legacy.seamlessMode, false);
+    assert.equal(legacy.autoArchivePrevious, false);
+
+    const sampleReport = {
+      model_id: "claude-opus-5-5-medium",
+      model: "Claude Opus 5.5 (Medium)",
+      request_budget_tokens: 840000,
+      limit_tokens: 1000000,
+    };
+
+    const defResolved = resolveThreshold(sampleReport, DEFAULT_CONFIG, "");
+    assert.equal(defResolved.language, "en");
+    assert.equal(defResolved.softThreshold, 672000);
+    assert.equal(defResolved.threshold, 756000);
+    assert.equal(defResolved.hasSoftZone, true);
+    assert.equal(defResolved.seamlessMode, false);
+    assert.equal(defResolved.autoArchivePrevious, false);
+
+    const seamlessResolved = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, seamlessMode: true, autoArchivePrevious: true },
+      ""
+    );
+    assert.equal(seamlessResolved.seamlessMode, true);
+    assert.equal(seamlessResolved.autoArchivePrevious, true);
+
+    const zhResolved = resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, language: "zh" }, "");
+    assert.equal(zhResolved.language, "zh");
+
+    const limResolved = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, thresholdMode: "limit_ratio", softBudgetRatio: 0.4, budgetRatio: 0.5 },
+      ""
+    );
+    assert.equal(limResolved.softThreshold, 400000);
+    assert.equal(limResolved.threshold, 500000);
+
+    const fixedResolved = resolveThreshold(
+      sampleReport,
+      {
+        ...DEFAULT_CONFIG,
+        thresholdMode: "fixed",
+        fixedSoftThresholdTokens: 210000,
+        fixedThresholdTokens: 250000,
+      },
+      ""
+    );
+    assert.equal(fixedResolved.softThreshold, 210000);
+    assert.equal(fixedResolved.threshold, 250000);
+
+    const numOverride = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": 320000 } },
+      ""
+    );
+    assert.equal(numOverride.threshold, 320000);
+    assert.equal(numOverride.softThreshold, Math.floor(320000 * (0.8 / 0.9)));
+
+    const objOverride = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": { soft: 280000, hard: 340000 } } },
+      ""
+    );
+    assert.equal(objOverride.softThreshold, 280000);
+    assert.equal(objOverride.threshold, 340000);
+
+    assert.equal(
+      resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, modelOverrides: { "claude-opus": 320000 } }, "150000").threshold,
+      150000
+    );
+    const rangeEnv = resolveThreshold(sampleReport, DEFAULT_CONFIG, "120000-150000");
+    assert.equal(rangeEnv.softThreshold, 120000);
+    assert.equal(rangeEnv.threshold, 150000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function testPromptLoader() {
+  const fakeGemini = makeTempDir("ah-prompt-");
+  const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
+  const customPath = path.join(ROOT, "prompts", "custom.md");
+  const hadCustomBefore = fs.existsSync(customPath);
+  const backup = hadCustomBefore ? fs.readFileSync(customPath, "utf8") : "";
+
+  try {
+    process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
+    if (hadCustomBefore) fs.unlinkSync(customPath);
+
+    // 1) 5 built-in presets & bilingual structured sections
+    assert.equal(BUILTIN_PRESETS.length, 5);
+    const defInfo = getActivePromptInfo();
+    assert.equal(defInfo.id, "default");
+    assert.equal(defInfo.language, "en");
+    assert.equal(defInfo.isCustom, false);
+    assert.equal(defInfo.templates.length, 5);
+    assert.ok(defInfo.content.includes("Last User Input (Verbatim)"));
+    assert.ok(defInfo.content.includes("Plan Outline & Progress Checklist"));
+    assert.ok(defInfo.content.includes("References, Links & External Sources"));
+    assert.equal(/[\u4e00-\u9fff]/.test(defInfo.content), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(defInfo.name), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(defInfo.description), false);
+
+    const zhDefInfo = getActivePromptInfo({ language: "zh" });
+    assert.equal(zhDefInfo.id, "default");
+    assert.equal(zhDefInfo.language, "zh");
+    assert.ok(zhDefInfo.content.includes("最后一次用户输入（完整转载）"));
+    assert.ok(zhDefInfo.content.includes("规划大纲"));
+    assert.ok(zhDefInfo.content.includes("参考文献"));
+
+    // Seamless mode defaults to codex-seamless when global is default
+    const seamlessInfoEn = getActivePromptInfo({ seamlessMode: true, language: "en" });
+    assert.equal(seamlessInfoEn.id, "codex-seamless");
+    assert.equal(seamlessInfoEn.scope, "seamless");
+    assert.ok(seamlessInfoEn.content.includes("Exact Code / Artifact Anchors"));
+    assert.equal(/[\u4e00-\u9fff]/.test(seamlessInfoEn.content), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(seamlessInfoEn.name), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(seamlessInfoEn.description), false);
+
+    const seamlessInfoZh = getActivePromptInfo({ seamlessMode: true, language: "zh" });
+    assert.equal(seamlessInfoZh.id, "codex-seamless");
+    assert.equal(seamlessInfoZh.scope, "seamless");
+    assert.ok(seamlessInfoZh.content.includes("精确代码/文件锚点"));
+
+    const enSeamlessAlias = getActivePromptInfo({ templateQuery: "无感", language: "en" });
+    assert.equal(enSeamlessAlias.id, "codex-seamless");
+    assert.equal(/[\u4e00-\u9fff]/.test(enSeamlessAlias.content), false);
+
+    const zhSeamlessAlias = getActivePromptInfo({ templateQuery: "codex", language: "zh" });
+    assert.equal(zhSeamlessAlias.id, "codex-seamless");
+    assert.ok(/[\u4e00-\u9fff]/.test(zhSeamlessAlias.content));
+
+    // Cross-language alias resolution respects target runtime language
+    const enByZhAlias = getActivePromptInfo({ templateQuery: "调研", language: "en" });
+    assert.equal(enByZhAlias.id, "research-writing");
+    assert.equal(enByZhAlias.language, "en");
+    assert.equal(/[\u4e00-\u9fff]/.test(enByZhAlias.content), false);
+
+    const zhByEnAlias = getActivePromptInfo({ templateQuery: "engineering", language: "zh" });
+    assert.equal(zhByEnAlias.id, "coding-strict");
+    assert.equal(zhByEnAlias.language, "zh");
+    assert.ok(/[\u4e00-\u9fff]/.test(zhByEnAlias.content));
+
+    // 2) Legacy save/reset compatibility
+    const customInfo = saveCustomPrompt("# 自定义总结\n- 项目状态");
+    assert.equal(customInfo.isCustom, true);
+    assert.ok(customInfo.content.includes("自定义总结"));
+
+    const resetInfo = resetCustomPrompt();
+    assert.equal(resetInfo.isCustom, false);
+    assert.equal(resetInfo.id, "default");
+
+    // 3) Multiple user templates + explicit selection + chain inheritance
+    const savedResearch = savePromptTemplate({
+      name: "我的论文版",
+      description: "专门用于论文调研",
+      content: "# 论文交接\n- 完整转载最后输入",
+    });
+    assert.ok(savedResearch.savedId);
+    assert.equal(savedResearch.templates.length, 6);
+
+    const rootConv = "11111111-1111-1111-1111-111111111111";
+    const childConv = "22222222-2222-2222-2222-222222222222";
+    const grandChildConv = "33333333-3333-3333-3333-333333333333";
+
+    selectPromptTemplate({
+      scope: "conversation",
+      conversationId: rootConv,
+      templateId: "research-writing",
+    });
+    recordHandoffLink({
+      oldId: rootConv,
+      newId: childConv,
+      origTitle: "论文调研",
+      newTitle: "论文调研 (续1)",
+      templateId: "research-writing",
+      templateName: "调研与文档写作版",
+    });
+    recordHandoffLink({
+      oldId: childConv,
+      newId: grandChildConv,
+      origTitle: "论文调研 (续1)",
+      newTitle: "论文调研 (续2)",
+    });
+
+    // Even if global default is changed to coding-strict, grandChildConv still inherits rootConv's research-writing!
+    selectPromptTemplate({ scope: "global", templateId: "coding-strict" });
+    assert.equal(getActivePromptInfo().id, "coding-strict");
+    assert.equal(getActivePromptInfo({ seamlessMode: true }).id, "coding-strict");
+
+    const inheritedInfo = getActivePromptInfo({ conversationId: grandChildConv, seamlessMode: true });
+    assert.equal(inheritedInfo.id, "research-writing");
+    assert.equal(inheritedInfo.scope, "chain");
+    assert.equal(inheritedInfo.inheritedFrom, rootConv);
+
+    // Explicit query by Chinese name overrides conversation setting and seamless mode
+    const explicitInfo = getActivePromptInfo({
+      conversationId: grandChildConv,
+      templateQuery: "我的论文版",
+      seamlessMode: true,
+    });
+    assert.equal(explicitInfo.id, savedResearch.savedId);
+    assert.equal(explicitInfo.scope, "explicit");
+
+    // Conversation clearing (templateId: "") on a child with ancestor binding stores @global sentinel and falls back to global
+    const clearedGrandChild = selectPromptTemplate({
+      scope: "conversation",
+      conversationId: grandChildConv,
+      templateId: "",
+    });
+    assert.equal(clearedGrandChild.id, "coding-strict");
+    assert.equal(clearedGrandChild.scope, "global");
+    assert.equal(clearedGrandChild.inheritedFrom, "");
+    assert.equal(
+      readPromptRegistry().conversationTemplates[grandChildConv],
+      GLOBAL_OVERRIDE_SENTINEL
+    );
+
+    selectPromptTemplate({ scope: "global", templateId: "default" });
+    const afterGlobalReset = getActivePromptInfo({ conversationId: grandChildConv });
+    assert.equal(afterGlobalReset.id, "default");
+    assert.equal(afterGlobalReset.scope, "default");
+    const afterGlobalSeamless = getActivePromptInfo({
+      conversationId: grandChildConv,
+      seamlessMode: true,
+    });
+    assert.equal(afterGlobalSeamless.id, "codex-seamless");
+    assert.equal(afterGlobalSeamless.scope, "seamless");
+
+    // Zh preset alias disambiguation ("写作" -> research-writing, "创意写作" -> creative-rp)
+    assert.equal(
+      getActivePromptInfo({ templateQuery: "写作", language: "zh" }).id,
+      "research-writing"
+    );
+    assert.equal(
+      getActivePromptInfo({ templateQuery: "创意写作", language: "zh" }).id,
+      "creative-rp"
+    );
+
+    // Delete custom template cleanly
+    bindConversationTemplate(childConv, savedResearch.savedId);
+    const afterDelete = deletePromptTemplate(savedResearch.savedId, {
+      conversationId: childConv,
+    });
+    assert.equal(afterDelete.templates.length, 5);
+  } finally {
+    if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
+    if (hadCustomBefore) {
+      fs.writeFileSync(customPath, backup, "utf8");
+    } else if (fs.existsSync(customPath)) {
+      fs.unlinkSync(customPath);
+    }
+    fs.rmSync(fakeGemini, { recursive: true, force: true });
+  }
+}
+
+export async function testContextReportAndFallback() {
+  // 1) Synthetic transcript-only fallback test
+  const fakeGemini = makeTempDir("ah-gemini-");
+  const prevGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
+  try {
+    process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
+    const convId = "11111111-2222-3333-4444-555555555555";
+    const logsDir = path.join(fakeGemini, "antigravity", "brain", convId, ".system_generated", "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, "transcript.jsonl"),
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "Hello world ".repeat(40) }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", source: "MODEL", model: "gemini-4-hydrogen-xhigh", input_tokens: 12000, output_tokens: 400, content: "Reply ".repeat(50) }),
+        JSON.stringify({ step_index: 2, type: "CHECKPOINT", source: "SYSTEM", content: "Checkpoint summary" }),
+      ].join("\n") + "\n",
+      "utf8"
+    );
+
+    const fbReport = await generateContextReport({ conversationId: convId });
+    assert.equal(fbReport.error, undefined);
+    assert.equal(fbReport.estimated, true);
+    assert.equal(fbReport.source, "transcript_fallback");
+    assert.equal(fbReport.compacted, true);
+    assert.ok(fbReport.used_tokens > 0);
+    assert.ok(Array.isArray(fbReport.categories) && fbReport.categories.length >= 3);
+
+    const missingReport = await generateContextReport({ conversationId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
+    assert.equal(missingReport.error, "no-database");
+  } finally {
+    if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
+    if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
+    fs.rmSync(fakeGemini, { recursive: true, force: true });
+  }
+
+  // 2) Explicit db path under antigravity-cli/conversations/ resolves app_dir === "antigravity-cli"
+  const cliGemini = makeTempDir("ah-cli-appdir-");
+  const prevCliGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevCliDataDir = process.env.AUTO_HANDOFF_DATA_DIR;
+  try {
+    process.env.ANTIGRAVITY_GEMINI_DIR = cliGemini;
+    delete process.env.AUTO_HANDOFF_DATA_DIR;
+    const cliConvId = "66666666-7777-8888-9999-000000000001";
+    const cliLogs = path.join(cliGemini, "antigravity-cli", "brain", cliConvId, ".system_generated", "logs");
+    fs.mkdirSync(cliLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(cliLogs, "transcript.jsonl"),
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "CLI check ".repeat(20) }) + "\n",
+      "utf8"
+    );
+    const cliDbMissing = path.join(cliGemini, "antigravity-cli", "conversations", `${cliConvId}.db`);
+    const cliFbRep = await generateContextReport({ db: cliDbMissing });
+    assert.equal(cliFbRep.error, undefined);
+    assert.equal(cliFbRep.source, "transcript_fallback");
+    assert.equal(cliFbRep.app_dir, "antigravity-cli");
+  } finally {
+    if (prevCliGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevCliGemini;
+    if (prevCliDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
+    else process.env.AUTO_HANDOFF_DATA_DIR = prevCliDataDir;
+    fs.rmSync(cliGemini, { recursive: true, force: true });
+  }
+
+  // 3) Synthetic SQLite DB tail-step real-time accounting test (gracefully skipped if node:sqlite unavailable)
+  const sqliteMod = await import("node:sqlite").catch(() => null);
+  if (sqliteMod && typeof sqliteMod.DatabaseSync === "function") {
+    const { DatabaseSync } = sqliteMod;
+
+    const tailDir = makeTempDir("ah-sql-");
+    try {
+      const dbFile = path.join(tailDir, "tail-test.db");
+      const db = new DatabaseSync(dbFile);
+      db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)");
+      db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+
+      const chatItem0 = Buffer.concat([pbStr(1, "0: USER_INPUT"), pbInt(3, 100)]);
+      const grp7 = Buffer.concat([pbInt(2, 7), pbInt(4, 100), pbBytes(5, chatItem0)]);
+      const genBlob = pbBytes(1, pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))));
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genBlob);
+
+      db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        0, 14, 3, Buffer.alloc(0), Buffer.alloc(0)
+      );
+      const md1 = pbBytes(9, pbInt(3, 500));
+      db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        1, 15, 3, md1, Buffer.alloc(0)
+      );
+      const md2 = pbBytes(4, pbStr(3, "a".repeat(400)));
+      const pay2 = pbBytes(140, pbBytes(2, pbStr(1, "b".repeat(4000))));
+      db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        2, 132, 3, md2, pay2
+      );
+      db.close();
+
+      const tailRep = await generateContextReport({ db: dbFile });
+      assert.equal(tailRep.error, undefined);
+      assert.equal(tailRep.source, "sqlite");
+      assert.equal(tailRep.used_tokens, 1700);
+
+      const cliConvDir = path.join(tailDir, "antigravity-cli", "conversations");
+      fs.mkdirSync(cliConvDir, { recursive: true });
+      const cliDbFile = path.join(cliConvDir, "77777777-8888-9999-aaaa-bbbbbbbbbbbb.db");
+      fs.copyFileSync(dbFile, cliDbFile);
+      const cliSqlRep = await generateContextReport({ db: cliDbFile });
+      assert.equal(cliSqlRep.error, undefined);
+      assert.equal(cliSqlRep.source, "sqlite");
+      assert.equal(cliSqlRep.app_dir, "antigravity-cli");
+    } finally {
+      fs.rmSync(tailDir, { recursive: true, force: true });
+    }
+  }
+
+  // 3) Live SQLite DB parity test (if existing conversation DB exists on machine)
+  const sampleId = "5a61eb08-edac-423d-8f2d-9a236ba12a70";
+  if (findConversationDb(sampleId)) {
+    const live = await generateContextReport({ conversationId: sampleId });
+    assert.equal(live.error, undefined);
+    assert.equal(live.source, "sqlite");
+    assert.equal(live.estimated, false);
+    assert.ok(live.used_tokens > 50000);
+    assert.ok(live.request_budget_tokens > 0);
+    assert.equal(live.grid_segments.length, 5);
+  }
+}
+
+export async function testFileLock() {
+  const tmpDir = makeTempDir("ah-lock-");
+  try {
+    const targetFile = path.join(tmpDir, "data.json");
+    const lockPath = `${targetFile}.lock`;
+
+    // 1) Normal lock & release on success and error
+    const val = withFileLock(targetFile, () => {
+      assert.equal(fs.existsSync(lockPath), true);
+      return 42;
+    });
+    assert.equal(val, 42);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    assert.throws(
+      () =>
+        withFileLock(targetFile, () => {
+          assert.equal(fs.existsSync(lockPath), true);
+          throw new Error("inner boom");
+        }),
+      /inner boom/
+    );
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Async lock release
+    const asyncVal = await withFileLock(targetFile, async () => {
+      assert.equal(fs.existsSync(lockPath), true);
+      await Promise.resolve();
+      return "async-ok";
+    });
+    assert.equal(asyncVal, "async-ok");
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 2) Stale lock recovery based on mtimeMs > staleMs
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999 }), "utf8");
+    const past = new Date(Date.now() - 10_000);
+    fs.utimesSync(lockPath, past, past);
+    const recovered = withFileLock(
+      targetFile,
+      () => "stale-recovered",
+      { staleMs: 500, timeoutMs: 200, retryDelayMs: 10 }
+    );
+    assert.equal(recovered, "stale-recovered");
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 3) Active lock contention: strict throws, fail-open executes without deleting holder lock
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 12345 }), "utf8");
+    let strictRan = false;
+    assert.throws(
+      () =>
+        withFileLock(
+          targetFile,
+          () => {
+            strictRan = true;
+          },
+          { strict: true, staleMs: 30_000, timeoutMs: 60, retryDelayMs: 10 }
+        ),
+      (err) => err && (err.code === "EEXIST" || /lock/i.test(err.message))
+    );
+    assert.equal(strictRan, false);
+    assert.equal(fs.existsSync(lockPath), true);
+
+    const failOpenRes = withFileLock(
+      targetFile,
+      () => "fail-open-ok",
+      { strict: false, staleMs: 30_000, timeoutMs: 60, retryDelayMs: 10 }
+    );
+    assert.equal(failOpenRes, "fail-open-ok");
+    assert.equal(fs.existsSync(lockPath), true);
+    fs.unlinkSync(lockPath);
+
+    // 4) updateJsonLocked with seedFromPath & zero leftover lock/tmp files
+    const seedPath = path.join(tmpDir, "legacy.json");
+    const lockedDest = path.join(tmpDir, "state.json");
+    writeJsonAtomic(seedPath, { existing: 1, count: 2 });
+
+    const seededRes = updateJsonLocked(
+      lockedDest,
+      (cur) => {
+        cur.count += 5;
+        cur.added = true;
+        return cur;
+      },
+      {},
+      { seedFromPath: seedPath }
+    );
+    assert.deepEqual(seededRes, { existing: 1, count: 7, added: true });
+    assert.deepEqual(readJsonSafe(lockedDest, {}), { existing: 1, count: 7, added: true });
+    assert.deepEqual(readJsonSafe(seedPath, {}), { existing: 1, count: 2 });
+
+    const fallbackObj = { unchanged: true };
+    fs.writeFileSync(path.join(tmpDir, "corrupt.json"), "{bad", "utf8");
+    assert.deepEqual(readJsonSafe(path.join(tmpDir, "corrupt.json"), fallbackObj), fallbackObj);
+
+    const remainingEntries = fs.readdirSync(tmpDir);
+    assert.equal(remainingEntries.some((n) => n.endsWith(".lock") || n.endsWith(".tmp")), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+export async function testDecoupledPathsMigrationAndAppDirs() {
+  const tmpRoot = makeTempDir("ah-v21-paths-");
+  const fakeGemini = path.join(tmpRoot, "gemini");
+  const customDataDir = path.join(tmpRoot, "custom-data");
+  try {
+    // 1) Default decoupled paths under <ANTIGRAVITY_GEMINI_DIR>/auto-handoff
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
+        ANTIGRAVITY_CLI: undefined,
+      },
+      async () => {
+        const expectedBase = path.join(fakeGemini, "auto-handoff");
+        assert.equal(getConfigPath(), path.join(expectedBase, "config.json"));
+        assert.equal(getStatePath(), path.join(expectedBase, "state.json"));
+        assert.equal(getDataDir(), path.join(expectedBase, "data"));
+        assert.equal(getModelCatalogPath(), path.join(expectedBase, "data", "model-catalog.json"));
+
+        // 2) subagentMode defaults to "codex_relay" and synchronizes legacy skipSubagents
+        assert.equal(DEFAULT_CONFIG.subagentMode, "codex_relay");
+        assert.equal(DEFAULT_CONFIG.skipSubagents, false);
+        assert.equal(normalizeConfig({}).subagentMode, "codex_relay");
+        assert.equal(normalizeConfig({}).skipSubagents, false);
+        assert.equal(normalizeConfig({ skipSubagents: true }).subagentMode, "skip");
+        assert.equal(normalizeConfig({ skipSubagents: true }).skipSubagents, true);
+        assert.equal(normalizeConfig({ skipSubagents: false }).subagentMode, "standard");
+        assert.equal(normalizeConfig({ skipSubagents: false }).skipSubagents, false);
+        assert.equal(normalizeConfig({ subagentMode: "invalid" }).subagentMode, "codex_relay");
+        const writtenSkip = writeConfig({ skipSubagents: true });
+        assert.equal(writtenSkip.subagentMode, "skip");
+        assert.equal(writtenSkip.skipSubagents, true);
+        const writtenRelay = writeConfig({ subagentMode: "codex_relay" });
+        assert.equal(writtenRelay.subagentMode, "codex_relay");
+        assert.equal(writtenRelay.skipSubagents, false);
+        assert.equal(readConfig().subagentMode, "codex_relay");
+
+        // 3) antigravity-ide discovery & inference
+        assert.deepEqual(getAppDirs(), ["antigravity", "antigravity-cli", "antigravity-ide"]);
+        process.env.ANTIGRAVITY_CLI = "1";
+        assert.deepEqual(getAppDirs(), ["antigravity-cli", "antigravity", "antigravity-ide"]);
+        delete process.env.ANTIGRAVITY_CLI;
+
+        assert.equal(
+          inferAppDirFromPath("C:\\Users\\demo\\.gemini\\antigravity-ide\\conversations\\abc.db"),
+          "antigravity-ide"
+        );
+        assert.equal(
+          inferAppDirFromPath("/home/demo/.gemini/antigravity-cli/brain/abc/.system_generated/logs"),
+          "antigravity-cli"
+        );
+        assert.equal(
+          inferAppDirFromPath("/home/demo/.gemini/antigravity/conversations/abc.db"),
+          "antigravity"
+        );
+
+        const ideConvId = "12121212-3434-5656-7878-909090909090";
+        const ideLogs = path.join(fakeGemini, "antigravity-ide", "brain", ideConvId, ".system_generated", "logs");
+        fs.mkdirSync(ideLogs, { recursive: true });
+        fs.writeFileSync(path.join(ideLogs, "transcript.jsonl"), "{}\n", "utf8");
+        const ideTr = findTranscriptPaths(ideConvId);
+        assert.equal(ideTr.exists, true);
+        assert.equal(ideTr.appDir, "antigravity-ide");
+      }
+    );
+
+    // 4) AUTO_HANDOFF_DATA_DIR override
+    await withEnv(
+      {
+        ANTIGRAVITY_GEMINI_DIR: fakeGemini,
+        AUTO_HANDOFF_DATA_DIR: customDataDir,
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: undefined,
+      },
+      async () => {
+        assert.equal(getConfigPath(), path.join(customDataDir, "config.json"));
+        assert.equal(getStatePath(), path.join(customDataDir, "state.json"));
+        assert.equal(getDataDir(), path.join(customDataDir, "data"));
+        assert.equal(getModelCatalogPath(), path.join(customDataDir, "data", "model-catalog.json"));
+      }
+    );
+
+    // 5) syncStaticLocaleFiles skips .git repo by default and writes with { allowGitRepo: true }
+    const gitRepoTmp = path.join(tmpRoot, "git-repo");
+    fs.mkdirSync(path.join(gitRepoTmp, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(gitRepoTmp, "locales", "en"), { recursive: true });
+    fs.mkdirSync(path.join(gitRepoTmp, "rules"), { recursive: true });
+    fs.mkdirSync(path.join(gitRepoTmp, "skills", "handoff"), { recursive: true });
+    fs.writeFileSync(path.join(gitRepoTmp, "locales", "en", "plugin.json"), '{"name":"synced-en"}\n', "utf8");
+    fs.writeFileSync(path.join(gitRepoTmp, "locales", "en", "AGENTS.md"), "# Synced Rules\n", "utf8");
+    fs.writeFileSync(path.join(gitRepoTmp, "locales", "en", "SKILL.md"), "# Synced Skill\n", "utf8");
+    fs.writeFileSync(path.join(gitRepoTmp, "plugin.json"), '{"name":"old"}\n', "utf8");
+
+    const skippedRes = syncStaticLocaleFiles(gitRepoTmp, "en");
+    assert.deepEqual(skippedRes, {
+      language: "en",
+      synced: false,
+      skipped: true,
+      reason: "git-repo",
+      files: [],
+    });
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "plugin.json"), "utf8"), '{"name":"old"}\n');
+
+    const forcedRes = syncStaticLocaleFiles(gitRepoTmp, "en", { allowGitRepo: true });
+    assert.equal(forcedRes.synced, true);
+    assert.equal(forcedRes.files.length, 3);
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "plugin.json"), "utf8"), '{"name":"synced-en"}\n');
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "rules", "AGENTS.md"), "utf8"), "# Synced Rules\n");
+    assert.equal(fs.readFileSync(path.join(gitRepoTmp, "skills", "handoff", "SKILL.md"), "utf8"), "# Synced Skill\n");
+
+    assert.equal(parseLangArg([]), "en");
+    assert.equal(parseLangArg(["--lang", "zh"]), "zh");
+    assert.equal(parseLangArg(["--lang=zh"]), "zh");
+    const syncHelp = await runSubprocess(path.join(ROOT, "scripts", "sync-locales.mjs"), {
+      args: ["--help"],
+    });
+    assert.equal(syncHelp.code, 0);
+    assert.ok(syncHelp.stdout.includes("Sync static locale files"));
+
+    // 6) installPlugin migrates <targetDir>/config.json -> <geminiDir>/auto-handoff/config.json on standard global dir
+    const migGemini = path.join(tmpRoot, "mig-gemini");
+    const stdTarget = path.join(migGemini, "config", "plugins", "auto-handoff");
+    const userConfigPath = path.join(migGemini, "auto-handoff", "config.json");
+    fs.mkdirSync(stdTarget, { recursive: true });
+    writeJsonAtomic(path.join(stdTarget, "config.json"), {
+      language: "en",
+      mode: "continue",
+      thresholdMode: "budget_ratio",
+      softBudgetRatio: 0.87,
+      budgetRatio: 0.93,
+      fixedSoftThresholdTokens: 301176,
+      fixedThresholdTokens: 320000,
+      handoffOnCompacted: false,
+      seamlessMode: true,
+      autoArchivePrevious: false,
+    });
+
+    const migRes = installPlugin({
+      targetDir: stdTarget,
+      env: { ANTIGRAVITY_GEMINI_DIR: migGemini },
+      lang: "zh",
+    });
+    assert.equal(migRes.configPath, path.resolve(userConfigPath));
+    assert.ok(fs.existsSync(userConfigPath));
+    const migratedCfg = JSON.parse(fs.readFileSync(userConfigPath, "utf8"));
+    assert.equal(migratedCfg.language, "zh");
+    assert.equal(migratedCfg.softBudgetRatio, 0.87);
+    assert.equal(migratedCfg.budgetRatio, 0.93);
+    assert.equal(migratedCfg.fixedSoftThresholdTokens, 301176);
+    assert.equal(migratedCfg.fixedThresholdTokens, 320000);
+    assert.equal(migratedCfg.handoffOnCompacted, false);
+    assert.equal(migratedCfg.seamlessMode, true);
+    assert.equal(migratedCfg.autoArchivePrevious, false);
+    assert.equal(migratedCfg.subagentMode, "codex_relay");
+    assert.equal(migratedCfg.skipSubagents, false);
+
+    // Custom --target remains completely isolated from <geminiDir>/auto-handoff/config.json
+    const customTarget = path.join(tmpRoot, "custom-plugin-target");
+    installPlugin({
+      targetDir: customTarget,
+      env: { ANTIGRAVITY_GEMINI_DIR: migGemini },
+      lang: "en",
+    });
+    const customCfg = JSON.parse(fs.readFileSync(path.join(customTarget, "config.json"), "utf8"));
+    assert.equal(customCfg.language, "en");
+    const stillZhUserCfg = JSON.parse(fs.readFileSync(userConfigPath, "utf8"));
+    assert.equal(stillZhUserCfg.language, "zh");
+    assert.equal(stillZhUserCfg.softBudgetRatio, 0.87);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}

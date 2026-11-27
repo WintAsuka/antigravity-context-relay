@@ -3,7 +3,7 @@
   "displayName": "Auto Handoff (Context Monitor & Continuation)",
   "title": "Auto Handoff",
   "description": "Live context window monitor, configurable dynamic handoff threshold, structured continuation conversations, and transcript search/slice MCP tools.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "license": "MIT",
   "author": "WintAsuka",
   "homepage": "https://github.com/WintAsuka/antigravity-auto-handoff",
