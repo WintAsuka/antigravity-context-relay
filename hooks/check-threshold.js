@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   PLUGIN_ROOT,
   getStatePath,
   findTranscriptPaths,
+  isMainEntry,
 } from "../lib/paths.mjs";
 import { readConfig, resolveThreshold, normalizeLanguage } from "../lib/config.mjs";
 import { getActivePromptInfo } from "../lib/prompt-loader.mjs";
@@ -192,6 +192,32 @@ export function buildSystemMessage({
       ? `${promptInfo.name}（${promptInfo.builtin ? "内置预设" : "自定义模板"}：\`${promptInfo.path}\`）`
       : `${promptInfo?.isCustom ? "自定义模板" : "默认模板"}：\`${promptInfo?.path}\``;
 
+    if (config?.seamlessMode === true) {
+      if (isSoft) {
+        const runway = Math.max(0, hardThreshold - usedTokens);
+        return (
+          `[AUTO_HANDOFF_ADVISORY] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
+          `（已进入软提醒区间：${thresholdSpan}，来源 ${resolved.source}；距硬接管还剩约 ${runway} tokens；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}）。` +
+          ` 本条为【无感极速交接自主择机提示】，只提醒一次：` +
+          `请勿在子任务做到一半时强行打断，先干净完成当前正在收尾的改动、验证或局部步骤；` +
+          `待当前阶段告一段落、或准备开启下一大阶段前（以及剩余缓冲耗尽前），按 \`handoff\` skill 极速交接（若达到硬阈值 ${hardThreshold} tokens 或触发原生压缩将强制暂停接管）：` +
+          `1) 读取当前生效模板（${promptLabel}），将约 400–1,000 字高密度 Codex 风格交接卡片写入当前会话 scratch 目录的 \`handoff_summary.md\`（无需手写冗长的 \`<!-- EPISODE_DIGEST -->\` 复盘段，脚本会自动提取客观时间线与行号骨架；务必附带精确文件路径、符号名与行号锚点以防下轮重读整文件，同时标明原对话 ID \`${conversationId}\` 与旧日志路径 \`${transcriptPath}\`，禁止整文件读取旧 transcript）；` +
+          `2) 执行 \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
+          `3) 回复可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\` 并结束当前旧对话。`
+        );
+      }
+
+      return (
+        `[AUTO_HANDOFF_TRIGGERED] 当前主模型「${modelLabel}」对话上下文已达 ${usedTokens} tokens` +
+        `（动态${thresholdSpan}，来源 ${resolved.source}；请求预算 ${budgetTokens} / 窗口上限 ${limitTokens}；触发原因 ${triggerReason}）。` +
+        `${compactedNote}` +
+        ` 请立即暂停当前正在进行中的任务（即使只做到一半，也禁止继续改代码、跑测试或输出长文），并立即按 \`handoff\` skill 完成无感极速交接：` +
+        `1) 读取当前生效模板（${promptLabel}），将约 400–1,000 字高密度 Codex 风格交接卡片写入当前会话 scratch 目录的 \`handoff_summary.md\`（无需手写冗长的 \`<!-- EPISODE_DIGEST -->\` 复盘段，脚本会自动提取客观时间线与行号骨架；务必写清中断现场、下一步立即动作、精确文件路径/符号名/行号锚点以防下轮重读整文件，以及原对话 ID \`${conversationId}\` 与旧记录路径 \`${transcriptPath}\`，禁止整文件读取旧 transcript）；` +
+        `2) 执行 \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
+        `3) 回复可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\` 并停止在当前旧对话继续推进任务。`
+      );
+    }
+
     if (isSoft) {
       const runway = Math.max(0, hardThreshold - usedTokens);
       return (
@@ -201,7 +227,7 @@ export function buildSystemMessage({
         `请勿在子任务做到一半时强行打断，允许你先完成当前正在收尾的代码改动、验证或局部步骤；` +
         `当当前阶段告一段落、或准备开启下一块大任务前（以及剩余缓冲耗尽前），请主动按 \`handoff\` skill 流程自主发起交接（若继续推进并在达到硬接管阈值 ${hardThreshold} tokens 或触发原生压缩时，系统将强制暂停接管）：` +
         `1) 读取当前生效模板（${promptLabel}），将高保真结构化大总结与文末 \`<!-- EPISODE_DIGEST -->\` 写入当前会话 scratch 目录下的 \`handoff_summary.md\`（附原对话 ID \`${conversationId}\` 与旧日志路径 \`${transcriptPath}\`，禁止整文件读取旧 transcript）；` +
-        `2) 执行 \`node "${handoffScriptPath}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
+        `2) 执行 \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
         `3) 在回复中返回可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\`，并结束当前旧对话。`
       );
     }
@@ -212,7 +238,7 @@ export function buildSystemMessage({
       `${compactedNote}` +
       ` 请立即暂停当前正在进行中的任务（即使任务只做到一半，也禁止继续修改代码、执行测试/检索或输出长篇正文），并立即按 \`handoff\` skill 流程完成交接：` +
       `1) 读取当前生效的总结模板（${promptLabel}），将高保真结构化大总结写入当前会话 scratch 目录下的 \`handoff_summary.md\`（包含给下一代的接手包与文末 \`<!-- EPISODE_DIGEST -->\` 本代历程档案，由脚本自动拆存归档不占用下代上下文；务必写清中断现场、未完成待办、原对话 ID \`${conversationId}\` 与旧记录路径 \`${transcriptPath}\`，禁止整文件读取旧 transcript）；` +
-      `2) 执行 \`node "${handoffScriptPath}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
+      `2) 执行 \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<总结文件路径>"\` 创建继承原标题并带 \`(续N)\` 尾缀的新对话；` +
       `3) 在回复中返回可点击的新对话链接 \`[<newTitle>](conversation://<newConversationId>)\`，并停止在当前旧对话继续推进原任务。`
     );
   }
@@ -252,6 +278,32 @@ export function buildSystemMessage({
     ? `${promptInfo.name} (${promptInfo.builtin ? "built-in preset" : "custom template"}: \`${promptInfo.path}\`)`
     : `${promptInfo?.isCustom ? "custom template" : "default template"}: \`${promptInfo?.path}\``;
 
+  if (config?.seamlessMode === true) {
+    if (isSoft) {
+      const runway = Math.max(0, hardThreshold - usedTokens);
+      return (
+        `[AUTO_HANDOFF_ADVISORY] Active model "${modelLabel}" context has reached ${usedTokens} tokens` +
+        ` (entered soft advisory zone: ${thresholdSpanEn}, source ${resolved.source}; ~${runway} tokens remaining before forced takeover; request budget ${budgetTokens} / window limit ${limitTokens}).` +
+        ` This is a one-time advisory for a fast Codex-style seamless handoff:` +
+        ` do NOT abort mid-step while wrapping up an atomic edit, test, or local step;` +
+        ` once the current sub-task concludes or before starting the next large phase (and before the remaining runway runs out), proactively follow the \`handoff\` skill (reaching hard threshold ${hardThreshold} tokens or native compaction will enforce immediate takeover):` +
+        ` 1) Read the active template (${promptLabelEn}) and write a fast, concise ~400-1,000 word Codex-style seamless brief into \`handoff_summary.md\` under the current session scratch directory (NO long manual \`<!-- EPISODE_DIGEST -->\` needed — \`handoff.mjs\` automatically extracts an objective transcript skeleton; include exact file paths, symbol names, and line-range anchors to prevent re-reading entire files, plus old ID \`${conversationId}\` and transcript path \`${transcriptPath}\`; never read full transcripts);` +
+        ` 2) Run \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation;` +
+        ` 3) Reply with the clickable link \`[<newTitle>](conversation://<newConversationId>)\` and stop expanding the old session.`
+      );
+    }
+
+    return (
+      `[AUTO_HANDOFF_TRIGGERED] Active model "${modelLabel}" context has reached ${usedTokens} tokens` +
+      ` (${thresholdSpanEn}, source ${resolved.source}; request budget ${budgetTokens} / window limit ${limitTokens}; reason ${triggerReason}).` +
+      `${compactedNoteEn}` +
+      ` Immediately pause the current task in place (even if halfway done; do not continue editing code, running tests/searches, or writing long prose) and execute a fast Codex-style seamless handoff immediately:` +
+      ` 1) Read the active template (${promptLabelEn}) and write a fast, concise ~400-1,000 word Codex-style seamless brief into \`handoff_summary.md\` under the current session scratch directory (NO long manual \`<!-- EPISODE_DIGEST -->\` needed — \`handoff.mjs\` automatically extracts an objective transcript skeleton; record exact pause point, immediate next action, exact file/symbol/line anchors to prevent re-reading entire files, old ID \`${conversationId}\`, and transcript path \`${transcriptPath}\`; never read full transcripts);` +
+      ` 2) Run \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation preserving the original title;` +
+      ` 3) Reply with the clickable link \`[<newTitle>](conversation://<newConversationId>)\` and stop working in this old conversation.`
+    );
+  }
+
   if (isSoft) {
     const runway = Math.max(0, hardThreshold - usedTokens);
     return (
@@ -261,7 +313,7 @@ export function buildSystemMessage({
       ` do NOT abort mid-step if you are wrapping up an atomic edit, test, or local step;` +
       ` once the current sub-task concludes or before starting the next large phase (and before the remaining runway runs out), proactively follow the \`handoff\` skill (if usage reaches hard threshold ${hardThreshold} tokens or triggers native compaction, forced takeover will pause execution immediately):` +
       ` 1) Read the active template (${promptLabelEn}) and write a high-fidelity summary plus trailing \`<!-- EPISODE_DIGEST -->\` into \`handoff_summary.md\` under the current session scratch directory (include old ID \`${conversationId}\` and transcript path \`${transcriptPath}\`; never read the full transcript);` +
-      ` 2) Run \`node "${handoffScriptPath}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation;` +
+      ` 2) Run \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation;` +
       ` 3) Reply with the clickable link \`[<newTitle>](conversation://<newConversationId>)\` and stop expanding the old session.`
     );
   }
@@ -272,7 +324,7 @@ export function buildSystemMessage({
     `${compactedNoteEn}` +
     ` Immediately pause the current task in place (even if halfway done; do not continue editing code, running tests/searches, or writing long prose) and execute the \`handoff\` skill immediately:` +
     ` 1) Read the active summary template (${promptLabelEn}) and write a high-fidelity structured summary into \`handoff_summary.md\` under the current session scratch directory (include the forward handoff brief plus trailing \`<!-- EPISODE_DIGEST -->\` archived separately without using next-gen context; record exact pause point, pending tasks, old ID \`${conversationId}\`, and transcript path \`${transcriptPath}\`; never read full transcripts);` +
-    ` 2) Run \`node "${handoffScriptPath}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation preserving the original title;` +
+    ` 2) Run \`node "${handoffScriptPath}" --conversation-id "${conversationId}" --summary-file "<summary file path>"\` to create the \`(Part N)\` continuation conversation preserving the original title;` +
     ` 3) Reply with the clickable link \`[<newTitle>](conversation://<newConversationId>)\` and stop working in this old conversation.`
   );
 }
@@ -413,6 +465,7 @@ async function main() {
   const promptInfo = getActivePromptInfo({
     conversationId,
     language: config.language,
+    seamlessMode: Boolean(config.seamlessMode),
   });
   const { transcriptPath } = findTranscriptPaths(conversationId, report.app_dir || "");
   const handoffScriptPath = path.join(PLUGIN_ROOT, "scripts", "handoff.mjs");
@@ -435,12 +488,7 @@ async function main() {
   process.stdout.write(JSON.stringify(output) + "\n");
 }
 
-const isEntry =
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
-    path.resolve(process.argv[1]).toLowerCase();
-
-if (isEntry) {
+if (isMainEntry(import.meta.url)) {
   main().catch(() => {
     outputEmpty();
   });

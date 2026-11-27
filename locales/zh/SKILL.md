@@ -27,10 +27,11 @@ description: >-
 在当前会话的 scratch 目录（`<Artifact Directory Path>/scratch/handoff_summary.md`）写入结构化 Markdown 总结：
 - **前半部分（接手包）**：保留精确文件路径、行号、命令、配置键值、报错细节与外部参考链接，**完整转载用户最后一次输入原文**与核心历史约束，写清当前对话 ID 与旧 `transcript.jsonl` 路径；
 - **文末 `<!-- EPISODE_DIGEST -->` 区块（本代历程档案，约 1k–3k 字）**：专门记录**这一代自己发生了什么**（阶段演进、本代关键用户原话、排查路径与踩坑复盘）。交接脚本会自动把该区块拆出并附加客观行号骨架保存至 `~/.gemini/auto-handoff/digests/<id>.md` 并入库 FTS5，**不会注入下一代对话上下文**。
+- **Codex 风格无感续跑模式（`seamlessMode` / `codex-seamless`）**：开启无感模式或使用 `codex-seamless` 模板时，精炼撰写 ~400–1,000 字高密度工作记忆卡片并附带防重读精确路径/符号/行号锚点即可，**无需手写长段 `<!-- EPISODE_DIGEST -->`**（脚本仍会自动提取客观行号骨架归档）。
 - 若已知本对话发生过原生压缩，标出需要用 `handoff_search` 核实的早期模块。
 
 ### 第三步：调用交接脚本创建继承标题的新对话
-运行插件目录下的 `scripts/handoff.mjs`（具体绝对路径会随 `[AUTO_HANDOFF_TRIGGERED]` 一起注入，或位于 `~/.gemini/config/plugins/auto-handoff/scripts/handoff.mjs`；若用户本次通过 `/handoff <模板名>` 临时指定了模板，请带上 `--template "<模板名或ID>"`；若终端沙箱拦截访问 `ANTIGRAVITY_LS_ADDRESS`，在沙箱外重试该命令即可）：
+运行插件目录下的 `scripts/handoff.mjs`（具体绝对路径会随 `[AUTO_HANDOFF_TRIGGERED]` 一起注入，或位于 `~/.gemini/config/plugins/auto-handoff/scripts/handoff.mjs`；若用户本次通过 `/handoff <模板名>` 临时指定了模板，请带上 `--template "<模板名或ID>"`；可选 `--seamless` / `--no-seamless` 与 `--archive-previous` / `--no-archive-previous` 覆写配置；若终端沙箱拦截访问 `ANTIGRAVITY_LS_ADDRESS`，在沙箱外重试该命令即可）：
 
 ```bash
 node "<PLUGIN_ROOT>/scripts/handoff.mjs" --summary-file "<Artifact Directory Path>/scratch/handoff_summary.md" [--template "<模板名或ID>"]
@@ -40,7 +41,7 @@ node "<PLUGIN_ROOT>/scripts/handoff.mjs" --summary-file "<Artifact Directory Pat
 1. 调用内置解析器获取当前对话模型与 `compacted` 状态；
 2. 将文末 `<!-- EPISODE_DIGEST -->` 自动拆出并合并客观 `transcript.jsonl` 行号骨架写入 `~/.gemini/auto-handoff/digests/<oldId>.md`，并将精简后的接手包保留在 `handoff_summary.md`；
 3. 通过 `GetConversation` 读取原对话标题、`projectId`、`environmentId` 与 `tags`，按规则生成继承标题（`原标题` → `原标题 (续1)` → `原标题 (续2)`）；
-4. 调用 `CreateConversation` 创建新对话，投递接手包与渐进回查指引，把交接关系、档案路径与当前链模板绑定持久化写入历史链账本，并增量更新 `history-index.db` FTS5 索引。
+4. 调用 `CreateConversation` 创建新对话，投递接手包（无感模式下自动改用轻量隐式续跑指令框架）与回查指引，把交接关系、档案路径与当前链模板绑定持久化写入历史链账本，增量更新 `history-index.db` FTS5 索引，并在启用 `autoArchivePrevious` 时安全归档上一代旧对话。
 
 ### 第四步：交接提示与旧记录回查约定
 - 解析脚本输出的 JSON，向用户返回可点击的新对话链接：`[<newTitle>](conversation://<newConversationId>)`。

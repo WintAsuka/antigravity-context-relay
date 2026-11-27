@@ -308,6 +308,15 @@ function formatSliceRecord(
         : JSON.stringify(rec.tool_outputs);
     if (toText) parts.push(`[tool_outputs]\n${clampText(toText, maxItemChars)}`);
   }
+  if (
+    (toolsMode === "full" || NON_TOOL_STEP_TYPES.has(type)) &&
+    rec.output !== undefined &&
+    rec.output !== null
+  ) {
+    const outText =
+      typeof rec.output === "string" ? rec.output : JSON.stringify(rec.output);
+    if (outText) parts.push(`[output]\n${clampText(outText, maxItemChars)}`);
+  }
   if (rec.error !== undefined && rec.error !== null) {
     const errText =
       typeof rec.error === "string" ? rec.error : JSON.stringify(rec.error);
@@ -1162,9 +1171,11 @@ export async function handleJsonRpcMessage(msg) {
             textOut = JSON.stringify(jsonOnly);
           } else {
             textOut =
-              result?.compactText ||
-              result?.text ||
-              JSON.stringify(result, null, 2);
+              typeof result?.compactText === "string" && result.compactText
+                ? result.compactText
+                : typeof result?.text === "string" && result.text
+                  ? result.text
+                  : JSON.stringify(result, null, 2);
           }
           return {
             jsonrpc: "2.0",

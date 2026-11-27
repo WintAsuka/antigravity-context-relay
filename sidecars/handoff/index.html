@@ -827,6 +827,22 @@
       </label>
     </div>
 
+    <div class="field">
+      <label class="toggle-row">
+        <input type="checkbox" id="cfg-seamless-mode">
+        <span data-i18n="settings.seamlessToggle">Codex-style seamless mode (fast brief, invisible continuation; keeps (Part N) titles)</span>
+      </label>
+      <div class="field-hint" data-i18n="settings.seamlessHint">Uses the compact codex-seamless preset by default when global template is Default, omits verbose handoff callouts, and preserves (Part N) continuation titles.</div>
+    </div>
+
+    <div class="field">
+      <label class="toggle-row">
+        <input type="checkbox" id="cfg-auto-archive-prev">
+        <span data-i18n="settings.autoArchiveToggle">Auto-archive previous conversation after handoff</span>
+      </label>
+      <div class="field-hint" data-i18n="settings.autoArchiveHint">Calls UpdateConversation to archive the old session only after the continuation session and chain links succeed.</div>
+    </div>
+
     <details class="advanced">
       <summary data-i18n="settings.advancedSummary">Advanced</summary>
       <div class="field">
@@ -1047,6 +1063,8 @@
   const cfgFixedHint = document.getElementById('cfg-fixed-hint');
   const settingsPreview = document.getElementById('settings-preview');
   const cfgHandoffCompacted = document.getElementById('cfg-handoff-compacted');
+  const cfgSeamlessMode = document.getElementById('cfg-seamless-mode');
+  const cfgAutoArchivePrev = document.getElementById('cfg-auto-archive-prev');
   const cfgRetrigger = document.getElementById('cfg-retrigger');
   const cfgMinThreshold = document.getElementById('cfg-min-threshold');
   const cfgFallback = document.getElementById('cfg-fallback');
@@ -1220,10 +1238,26 @@
       </div>`;
   }
 
+  function localizedCategoryName(c) {
+    if (!c) return '';
+    const key = c.key ? `monitor.cat.${c.key}` : '';
+    if (key && Object.prototype.hasOwnProperty.call(uiDict, key)) {
+      return t(key);
+    }
+    return c.name || c.key || '';
+  }
+
+  function localizedReportHeading(heading) {
+    if (!heading || heading === 'Token usage by category') return '';
+    if (heading === 'Estimated after compaction · updates next turn') return t('monitor.headingCompacted');
+    if (heading === 'Estimated usage (awaiting generation)') return t('monitor.headingEstimated');
+    return heading;
+  }
+
   function categoryRow(c) {
     const color = CONVERSATION[c.key] || (SYSTEM.has(c.key) ? 'var(--c-system)' : 'var(--c-custom)');
     const shape = CONVERSATION[c.key] ? '' : ' sq';
-    return `<div class="row"><span class="mark${shape}" style="background:${color}"></span><span>${esc(c.name)}</span>`
+    return `<div class="row"><span class="mark${shape}" style="background:${color}"></span><span>${esc(localizedCategoryName(c))}</span>`
       + `<span class="tok num">${fmtTok(c.tokens)}</span><span class="p num">${Number(c.pct || 0).toFixed(1)}%</span></div>`;
   }
 
@@ -1233,12 +1267,13 @@
     const rest = list.filter((c) => !CONVERSATION[c.key]);
     const limit = r.limit_tokens;
     const freePct = limit ? (r.free_tokens / limit * 100).toFixed(1) : '0.0';
-    const free = `<div class="row"><span class="mark free"></span><span class="dim">Free space</span>`
+    const free = `<div class="row"><span class="mark free"></span><span class="dim">${esc(t('monitor.freeSpace'))}</span>`
       + `<span class="tok num">${fmtTok(r.free_tokens)}</span><span class="p num">${freePct}%</span></div>`;
-    const note = r.heading === 'Token usage by category' || !r.heading ? '' : `<p class="note">${esc(r.heading)}</p>`;
+    const noteText = localizedReportHeading(r.heading);
+    const note = noteText ? `<p class="note">${esc(noteText)}</p>` : '';
     const buffer = r.checkpoint_buffer
-      ? `<p class="note">Checkpoint buffer: ${fmtTok(r.checkpoint_buffer)} tokens (not counted in usage)</p>` : '';
-    return `<section><h2>Token usage</h2>${note}
+      ? `<p class="note">${esc(t('monitor.checkpointBuffer', { tok: fmtTok(r.checkpoint_buffer) }))}</p>` : '';
+    return `<section><h2>${esc(t('monitor.tokenUsageTitle'))}</h2>${note}
       <div class="group">${conv.map(categoryRow).join('')}</div>
       ${rest.length ? `<div class="group">${rest.map(categoryRow).join('')}</div>` : ''}
       <div class="group">${free}</div>${buffer}</section>`;
@@ -1247,9 +1282,9 @@
   function checkpoints(r) {
     const ck = r.checkpoint_view;
     if (!ck) return '';
-    const older = ck.historical ? `<div class="dim" style="font-size:12px">${ck.historical} older checkpoint(s) summarized, not in context</div>` : '';
-    return `<section><h2>Checkpoints <span class="hint">${ck.count} · /rewind</span></h2>
-      <div class="ck-main"><span>Checkpoint ${ck.active_number}: ${esc(ck.active_text)}</span><span class="badge">in context</span></div>${older}</section>`;
+    const older = ck.historical ? `<div class="dim" style="font-size:12px">${esc(t('monitor.olderCheckpoints', { count: ck.historical }))}</div>` : '';
+    return `<section><h2>${esc(t('monitor.checkpointsTitle'))} <span class="hint">${ck.count} · /rewind</span></h2>
+      <div class="ck-main"><span>${esc(t('monitor.checkpointItem', { num: ck.active_number, text: ck.active_text }))}</span><span class="badge">${esc(t('monitor.inContext'))}</span></div>${older}</section>`;
   }
 
   function splitPath(filePath) {
@@ -1258,7 +1293,7 @@
     const i = trimmed.lastIndexOf('/');
     const name = trimmed.slice(i + 1) + (normalized.endsWith('/') ? '/' : '');
     let dir = i > 0 ? trimmed.slice(0, i) : '';
-    if (conversationId) dir = dir.replace(new RegExp(`^.*/brain/${conversationId}`), 'conversation folder');
+    if (conversationId) dir = dir.replace(new RegExp(`^.*/brain/${conversationId}`), t('monitor.convFolder'));
     return { name, dir };
   }
 
@@ -1269,7 +1304,7 @@
       return `<li title="${esc(f.path)}"><span class="name">${esc(name)}<span class="dir">&#x200E;${esc(dir)}</span></span>`
         + `<span class="tok num">${f.tokens > 0 ? fmtTok(f.tokens) : ''}</span></li>`;
     }).join('');
-    return `<section><h2>${title} <span class="hint">${hint}</span></h2><ul class="files">${rows}</ul></section>`;
+    return `<section><h2>${esc(title)} <span class="hint">${esc(hint)}</span></h2><ul class="files">${rows}</ul></section>`;
   }
 
   function chainStrip(r) {
@@ -1287,13 +1322,14 @@
     const limit = r.limit_tokens;
     liveDot.classList.add('on');
     liveDot.title = t('topbar.live');
-    modelNameEl.textContent = r.model || 'Unknown Model';
+    modelNameEl.textContent = r.model || t('monitor.unknownModel');
     btnCopy.disabled = !r.text;
     btnHandoff.disabled = !conversationId || sendingHandoff;
 
     const badges = [];
-    if (r.compacted) badges.push(`<span class="badge warn" title="${esc(t('monitor.badgeCompacted'))}">Compacted</span>`);
-    if (r.estimated) badges.push(`<span class="badge est" title="${esc(t('monitor.badgeEstimated'))}">Estimated</span>`);
+    if (r.compacted) badges.push(`<span class="badge warn" title="${esc(t('monitor.badgeCompacted'))}">${esc(t('monitor.badgeCompactedShort'))}</span>`);
+    if (r.estimated) badges.push(`<span class="badge est" title="${esc(t('monitor.badgeEstimated'))}">${esc(t('monitor.badgeEstimatedShort'))}</span>`);
+    if (r.config?.seamlessMode) badges.push(`<span class="badge info">${esc(t('monitor.badgeSeamless'))}</span>`);
     if (r.stateEntry?.handoffAt) {
       badges.push(`<span class="badge info">${esc(t('monitor.badgeHandedOff'))}</span>`);
     } else if (r.stateEntry && typeof r.stateEntry.lastTokens === 'number') {
@@ -1309,7 +1345,7 @@
     tabMonitor.innerHTML = `
       <div class="usage">
         <span class="big num">${fmtTok(r.used_tokens)}</span>
-        <span class="of">/ ${limit ? fmtTok(limit) : 'Unknown'} tokens</span>
+        <span class="of">${esc(t('monitor.ofTokens', { limit: limit ? fmtTok(limit) : t('monitor.tokensUnknown') }))}</span>
         ${limit ? `<span class="pct num">${Number(r.used_pct || 0).toFixed(1)}%</span>` : ''}
       </div>
       ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
@@ -1318,11 +1354,11 @@
       ${grid(r)}
       ${categories(r)}
       ${checkpoints(r)}
-      ${files('Knowledge files', '/rules', r.knowledge_files)}
-      ${files('Artifact files', '/artifact', r.artifact_files)}
-      ${files('Skill files', '/skill', r.skill_files)}
-      ${files('System files', 'auto-loaded', r.system_files)}
-      <footer><span>Related: /handoff · /artifact · /skill · /rewind</span><span>Updated ${esc(updatedLabel)}</span></footer>`;
+      ${files(t('monitor.filesKnowledge'), '/rules', r.knowledge_files)}
+      ${files(t('monitor.filesArtifact'), '/artifact', r.artifact_files)}
+      ${files(t('monitor.filesSkill'), '/skill', r.skill_files)}
+      ${files(t('monitor.filesSystem'), t('monitor.autoLoaded'), r.system_files)}
+      <footer><span>${esc(t('monitor.footerRelated'))}</span><span>${esc(t('monitor.footerUpdated', { time: updatedLabel }))}</span></footer>`;
 
     const btnOpenHist = document.getElementById('btn-open-history');
     if (btnOpenHist) {
@@ -1627,6 +1663,8 @@
     if (radio) radio.checked = true;
 
     cfgHandoffCompacted.checked = cfg.handoffOnCompacted !== false;
+    cfgSeamlessMode.checked = Boolean(cfg.seamlessMode);
+    cfgAutoArchivePrev.checked = Boolean(cfg.autoArchivePrevious);
     cfgRetrigger.value = String(Number(cfg.retriggerDeltaTokens) || 30000);
     cfgMinThreshold.value = String(Number(cfg.minThresholdTokens) || 80000);
     cfgFallback.value = String(Number(cfg.fallbackThresholdTokens) || 200000);
@@ -1708,6 +1746,8 @@
       fixedSoftThresholdTokens: fixedSoft,
       fixedThresholdTokens: fixedHard,
       handoffOnCompacted: Boolean(cfgHandoffCompacted.checked),
+      seamlessMode: Boolean(cfgSeamlessMode.checked),
+      autoArchivePrevious: Boolean(cfgAutoArchivePrev.checked),
       retriggerDeltaTokens: Math.max(1000, Math.round(Number(cfgRetrigger.value) || 30000)),
       minThresholdTokens: Math.max(10000, Math.round(Number(cfgMinThreshold.value) || 80000)),
       fallbackThresholdTokens: Math.max(10000, Math.round(Number(cfgFallback.value) || 200000)),
@@ -1726,6 +1766,7 @@
       setStatus(cfgStatus, 'ok', savedText);
       lastJson = '';
       refresh(true);
+      loadPrompt(true);
       setTimeout(() => { if (cfgStatus.textContent === savedText) setStatus(cfgStatus, '', ''); }, 2500);
     } catch (err) {
       setStatus(cfgStatus, 'err', t('settings.saveErr', { err: err.message }));
@@ -1802,6 +1843,10 @@
       promptConvScope.textContent = t('prompt.scopeChain');
       promptConvScope.className = 'badge info';
       promptConvHint.textContent = t('prompt.hintChain', { id: String(info?.inheritedFrom || '').slice(0, 8) });
+    } else if (scope === 'seamless') {
+      promptConvScope.textContent = t('prompt.scopeSeamless');
+      promptConvScope.className = 'badge info';
+      promptConvHint.textContent = t('prompt.hintSeamless');
     } else {
       promptConvScope.textContent = t('prompt.scopeGlobal');
       promptConvScope.className = 'badge';
@@ -1920,11 +1965,22 @@
 
   btnSavePrompt.addEventListener('click', () => saveEditorTemplate());
 
+  function hasUnsavedEditorChanges(currentTpl) {
+    if (isDraftNewTemplate) return true;
+    if (!currentTpl) return false;
+    if (promptEditor.value !== (currentTpl.content || '')) return true;
+    if (!currentTpl.builtin) {
+      if (promptNameInput.value.trim() !== (currentTpl.name || '')) return true;
+      if (promptDescInput.value.trim() !== (currentTpl.description || '')) return true;
+    }
+    return false;
+  }
+
   btnApplyConv.addEventListener('click', async () => {
     if (!conversationId) return;
     const templates = loadedPromptInfo?.templates || [];
     const currentTpl = templates.find((tpl) => tpl.id === editingTemplateId);
-    if (isDraftNewTemplate || (currentTpl && !currentTpl.builtin && promptEditor.value !== currentTpl.content)) {
+    if (hasUnsavedEditorChanges(currentTpl)) {
       await saveEditorTemplate({ setForConversation: true });
     } else if (editingTemplateId) {
       await selectTemplateScope('conversation', editingTemplateId, t('prompt.boundChainOk'));
@@ -1934,7 +1990,7 @@
   btnApplyGlobal.addEventListener('click', async () => {
     const templates = loadedPromptInfo?.templates || [];
     const currentTpl = templates.find((tpl) => tpl.id === editingTemplateId);
-    if (isDraftNewTemplate || (currentTpl && !currentTpl.builtin && promptEditor.value !== currentTpl.content)) {
+    if (hasUnsavedEditorChanges(currentTpl)) {
       await saveEditorTemplate({ setAsGlobal: true });
     } else if (editingTemplateId) {
       await selectTemplateScope('global', editingTemplateId, t('prompt.updatedGlobalOk'));
@@ -1965,7 +2021,12 @@
     btnResetPrompt.disabled = true;
     setStatus(promptStatus, '', t('prompt.resetting'));
     try {
-      if (conversationId && loadedPromptInfo?.conversationTemplateId) {
+      if (
+        conversationId &&
+        (loadedPromptInfo?.conversationTemplateId ||
+          loadedPromptInfo?.scope === 'conversation' ||
+          loadedPromptInfo?.scope === 'chain')
+      ) {
         await apiJson('/api/prompt/select', {
           method: 'POST',
           body: JSON.stringify({ scope: 'conversation', templateId: '', conversationId }),

@@ -11,8 +11,8 @@
 | 对比维度 | Antigravity 原生自动压缩 | Antigravity Auto Handoff |
 |---|---|---|
 | **总结触发线自由度** | 客户端内部按模型档位写死上限（常见 128K / 256K / 512K），且很多情况下会忽略自定义阈值覆盖。 | **触发区间完全由你掌控**：侧边栏可视化调节**软提醒 → 硬接管**双水位区间（如 `80% – 90%`）或单点阈值，支持请求预算比例、原生窗口比例、固定 Token 区间及单模型覆写（`modelOverrides`），并支持 `continue` / `remind_only` 模式。 |
-| **总结提示词自由度** | 固定内置模板不可修改（部分模型甚至由小模型代总结，或在末尾注入“不准重读文件 / 不准跑 `git diff`”的规则，诱发后续幻觉）。 | **高自由度多模板管理**：内置 4 套场景预设 + 无限自定义模板库，支持面板编辑、`/handoff <模板>` 切换以及整条 `(续N)` 会话链自动继承，强制保留初代根目标、硬约束与最后用户输入原话。 |
-| **历史记录保护** | 压缩后直接用散文覆盖旧对话视野，没有原生跨压缩检索工具；连续压缩多次会产生 `summary(summary)` 漂移，早先阶段彻底失联。 | **原始记录零篡改 + 全链无损回查**：多代谱系持久化存于 `~/.gemini/auto-handoff/chains.json`，配合 `PreToolUse` 防爆护栏与 4 个 MCP 检索/切片工具，可随时精准回查任意祖代记录的原始行切片。 |
+| **总结提示词自由度** | 固定内置模板不可修改（部分模型甚至由小模型代总结，或在末尾注入“不准重读文件 / 不准跑 `git diff`”的规则，诱发后续幻觉）。 | **高自由度多模板管理**：内置 5 套场景预设（含 `codex-seamless` 极速无感续跑版）+ 无限自定义模板库，支持面板编辑、`/handoff <模板>` 切换以及整条 `(续N)` 会话链自动继承，强制保留初代根目标、硬约束与最后用户输入原话。 |
+| **历史记录保护** | 压缩后直接用散文覆盖旧对话视野，没有原生跨压缩检索工具；连续压缩多次会产生 `summary(summary)` 漂移，早先阶段彻底失联。 | **原始记录零篡改 + 全链无损回查**：多代谱系持久化存于 `~/.gemini/auto-handoff/chains.json`，配合 `PreToolUse` 防爆护栏与 5 个 MCP 时间线/检索/切片工具，可随时精准回查任意祖代记录的原始行切片。 |
 | **缓存与注意力保护** | 在同一会话中途原地改写前文前缀，当场击穿 Prefix Cache（`cache_read_tokens` 归零重算），失忆后又容易触发大量重复读文件并二度撞线。 | **前文前缀只增不改**：单代会话生命周期内稳定命中 Prefix Cache，在黄金水位主动带着精确文件/行号地图干净换代，避免因突然失忆引发的“盲目重读文件 + 重复炸缓存”死循环（搭配 Context Mode 效果更佳）。 |
 | **长程任务托管接力** | 黑盒突然触发且默认不展示摘要，长任务容易因丢失约束、卡死或偏离目标而脱轨。 | **任务途中（`PreInvocation`）+ 回合收尾（`Stop`）双钩子精准拉起**：自动生成结构化交接包、创建继承原标题/模型/项目/权限的 `(续N)` 新会话并立即投递首条续跑指令，持续推进长程任务链。 |
 
@@ -28,17 +28,18 @@
   - **`PreInvocation` + `Stop` 双钩子**：任务途中每次工具刚跑完即可立即暂停交接；当模型最后一次纯文本回复推过阈值时，由 `Stop` 钩子当场拉起交接，不用等用户再发下一条消息。
 - **可自定义软提醒 + 硬接管双水位区间**：支持按请求预算比例（默认 `80% – 90%`）、按窗口上限比例、固定 Token 区间（默认 `160k – 200k`）与单模型覆写（`modelOverrides` 同时兼容单数字与 `{ soft, hard }` 对象）。进入软区间时在 `PreInvocation` 注入一次自主择机提醒（不打断正在收尾的原子步骤，也支持设为与硬线相等退回单点）；跨过硬线或检测到原生压缩时立即由 `PreInvocation` + `Stop` 双钩子强制接管，并支持 `continue`（自动交接）与 `remind_only`（仅提醒）两种模式。
 - **多模板预设库 + 会话链模板继承**：
-  - 内置 **4 套场景预设**：
+  - 内置 **5 套场景预设**：
     - **通用全能版（默认）**：多代锚定传承、用户硬约束、最后一次输入完整转载、规划大纲、代码落点、Dead Ends 与参考文献。
     - **工程研发严密版**：强化仓库/分支现状、接口契约、验证命令原始输出与报错栈。
     - **调研与文档写作版**：强化核心研究问题、章节大纲进度、已核实出处 URL 与可信度缺口。
     - **创意写作与剧情版**：去除工程噪音，强化人设红线、人物关系、伏笔信物与最新停顿现场。
+    - **极速无感续跑版（`codex-seamless`）**：约 400–1,000 字 Codex 风格精炼工作记忆卡片（无需手写长段 `<!-- EPISODE_DIGEST -->`、附防重读精确路径/符号/行号锚点），配合 `seamlessMode` 实现隐式无感续跑且保留 `(续N)` / `(Part N)` 标题后缀。
   - 支持在侧边栏「总结模板」页复制、创建、编辑与删除多套自定义模板，持久化保存在 `~/.gemini/auto-handoff/prompts/`（插件升级不覆盖，自动兼容迁移旧 `custom.md`）。
   - **按链继承**：为某个对话指定模板（或在聊天里使用 `/handoff <模板名>`）后，后续自动或手动创建的 `(续1)`、`(续2)`…（英文模式下为 `(Part 2)`、`(Part 3)`…）默认沿用同一套模板。
 - **持久化历史链账本 + 跨代检索切片 MCP + 防读全文护栏**：
   - 将多代交接谱系持久化写入 `~/.gemini/auto-handoff/chains.json`，多次迭代与插件升级后仍可完整追溯任意旧对话链接。
   - `PreToolUse` 钩子自动拦截针对 `transcript.jsonl` / `transcript_full.jsonl` 的无限制整文件读取。
-  - 内置 MCP 工具 `handoff_list_chain`、`handoff_search_chain`、`handoff_search`、`handoff_slice`（并在侧边栏提供可视化历史链与切片测试器），配合 `rules/AGENTS.md` 中的主动检索触发规则，让模型知道何时该去回查历史而不凭空猜测。
+  - 内置 5 个 MCP 工具 `handoff_timeline`、`handoff_list_chain`、`handoff_search_chain`、`handoff_search`、`handoff_slice`（并在侧边栏提供可视化历史链与切片测试器），配合 `rules/AGENTS.md` 中的主动检索触发规则，让模型知道何时该去回查历史而不凭空猜测。
 
 ## 推荐搭配
 
@@ -76,8 +77,18 @@ node scripts/install.mjs
 | `budgetRatio` | `0.9` | 硬接管比例（`0.1` – `1.0`） |
 | `fixedSoftThresholdTokens` | `160000` | `thresholdMode` 为 `"fixed"` 时的软提醒 Token 阈值 |
 | `fixedThresholdTokens` | `200000` | `thresholdMode` 为 `"fixed"` 时的硬接管 Token 阈值 |
+| `fallbackThresholdTokens` | `200000` | 无法解析请求预算或窗口上限时的兜底阈值 |
+| `minThresholdTokens` | `80000` | 按比例计算阈值时的最低保护下限 |
+| `retriggerDeltaTokens` | `30000` | 同一会话内再次触发硬接管前的冷却增量 |
 | `handoffOnCompacted` | `true` | 检测到原生压缩（`compacted=true`）时立即触发交接 |
+| `seamlessMode` | `false` | Codex 风格无感续跑模式：全局为默认版时自动选用 `codex-seamless`、隐藏显式交接框防止复述/重读，并保留 `(续N)` / `(Part N)` 标题 |
+| `autoArchivePrevious` | `false` | 仅在续接对话创建与历史链入库成功后，自动调用 `UpdateConversation` 归档上一代旧对话 |
 | `modelOverrides` | `{}` | 按模型名/ID 覆写阈值，支持单数字或 `{ "soft": N, "hard": M }` 对象 |
+
+环境变量覆写：
+- `AUTO_HANDOFF_THRESHOLD`：强制指定数字阈值（或 `"soft-hard"` 区间，如 `"120000-150000"`）。
+- `AUTO_HANDOFF_SOFT_THRESHOLD`：当 `AUTO_HANDOFF_THRESHOLD` 为单数字时，可选指定软提醒 Token 阈值。
+- `AUTO_HANDOFF_DRY_RUN=1`：仅评估阈值，不写入 `.state.json`。
 
 ## 运行测试
 

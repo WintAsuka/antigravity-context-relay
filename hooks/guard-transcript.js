@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { normalizeLanguage, readConfig } from "../lib/config.mjs";
 import { getGuardDenyMessage } from "../lib/i18n.mjs";
+import { isMainEntry } from "../lib/paths.mjs";
 
 export const MAX_DIRECT_TRANSCRIPT_LINES = 25;
 
@@ -10,7 +10,11 @@ const TRANSCRIPT_PATH_RE =
   /(?:^|[\\/])(?:\.system_generated[\\/]logs[\\/])?transcript(?:_full)?\.jsonl$/i;
 const TRANSCRIPT_NAME_RE = /transcript(?:_full)?\.jsonl/i;
 const SHELL_READ_CMD_RE =
-  /\b(?:cat|get-content|gc|type|more|less|head|tail|import-csv|select-string|rg|grep|awk|sed|python|python3|py|node)\b|\[system\.io\.file\]/i;
+  /\b(?:cat|get-content|gc|type|more|less|head|tail|import-csv|select-string|rg|grep|awk|sed|python|python3|py|node|jq|wc|cut|sort|uniq|nl|bat|xxd|od|strings|dd|base64|rev|tac|fold|fmt|column)\b|\[system\.io\.file\]/i;
+const SHELL_REDIR_READ_RE =
+  /(?:^|[;&|(\s])<\s*["']?[^\s"'|;&]*transcript(?:_full)?\.jsonl/i;
+const SAFE_TEST_RUN_RE =
+  /^\s*node(?:\.exe)?\s+(?:["'][^"']*run-tests\.mjs["']|\S*run-tests\.mjs)\s*$/i;
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -56,10 +60,14 @@ export function isTranscriptTargetPath(rawPath) {
     .replace(/#L\d+(?:-L\d+)?$/i, "");
   if (!cleaned) return false;
   const norm = cleaned.replace(/\\/g, "/");
-  if (norm.includes("/.system_generated/logs/") && TRANSCRIPT_PATH_RE.test(norm)) {
+  if (
+    (norm.startsWith(".system_generated/logs/") ||
+      norm.includes("/.system_generated/logs/")) &&
+    TRANSCRIPT_PATH_RE.test(norm)
+  ) {
     return true;
   }
-  if (/\.gemini\/.+\/brain\/[^/]+\/.+transcript(?:_full)?\.jsonl$/i.test(norm)) {
+  if (/\.gemini\/.+\/brain\/[^/]+\/(?:.+\/)?transcript(?:_full)?\.jsonl$/i.test(norm)) {
     return true;
   }
   return false;
@@ -85,6 +93,9 @@ export function inspectToolCall(payload = {}, options = {}) {
     const rawPath =
       args.Path ||
       args.path ||
+      args.TargetFile ||
+      args.targetFile ||
+      args.target_file ||
       args.filePath ||
       args.FilePath ||
       args.AbsolutePath ||
@@ -122,9 +133,12 @@ export function inspectToolCall(payload = {}, options = {}) {
       return { decision: "allow" };
     }
 
-    if (TRANSCRIPT_NAME_RE.test(cmd) && SHELL_READ_CMD_RE.test(cmd)) {
-      // Allow running plugin's own unit test suite if command mentions tests/run-tests.mjs
-      if (/\brun-tests\.mjs\b/i.test(cmd)) {
+    if (
+      TRANSCRIPT_NAME_RE.test(cmd) &&
+      (SHELL_READ_CMD_RE.test(cmd) || SHELL_REDIR_READ_RE.test(cmd))
+    ) {
+      // Only exempt direct `node tests/run-tests.mjs` invocations
+      if (SAFE_TEST_RUN_RE.test(cmd)) {
         return { decision: "allow" };
       }
       return {
@@ -159,12 +173,7 @@ async function main() {
   process.stdout.write(JSON.stringify(result) + "\n");
 }
 
-const isEntry =
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
-    path.resolve(process.argv[1]).toLowerCase();
-
-if (isEntry) {
+if (isMainEntry(import.meta.url)) {
   main().catch(() => {
     process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
   });

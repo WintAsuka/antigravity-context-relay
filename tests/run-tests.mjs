@@ -23,7 +23,9 @@ import {
 } from "../lib/config.mjs";
 import {
   BUILTIN_PRESETS,
+  GLOBAL_OVERRIDE_SENTINEL,
   getActivePromptInfo,
+  readPromptRegistry,
   savePromptTemplate,
   selectPromptTemplate,
   bindConversationTemplate,
@@ -31,6 +33,7 @@ import {
   saveCustomPrompt,
   resetCustomPrompt,
 } from "../lib/prompt-loader.mjs";
+import { getBuiltinPresets, getApiErrorMessages } from "../lib/i18n.mjs";
 import { generateContextReport } from "../lib/context-report.mjs";
 import {
   splitSummaryAndDigest,
@@ -40,6 +43,7 @@ import {
 import {
   formatCompactSearchText,
   getHandoffTimeline,
+  searchIndexedNodes,
 } from "../lib/history-index.mjs";
 import {
   searchTranscript,
@@ -47,6 +51,7 @@ import {
   listHandoffChain,
   searchHandoffChain,
   timelineHandoff,
+  handleJsonRpcMessage,
 } from "../mcp/history-server.mjs";
 import { recordHandoffLink, listAllChains } from "../lib/chains.mjs";
 import {
@@ -56,8 +61,12 @@ import {
   buildSystemMessage,
 } from "../hooks/check-threshold.js";
 import { inspectToolCall } from "../hooks/guard-transcript.js";
-import { computeNextTitle, buildHandoffPrompt } from "../scripts/handoff.mjs";
-import { installPlugin } from "../scripts/install.mjs";
+import {
+  computeNextTitle,
+  buildHandoffPrompt,
+  archivePreviousConversation,
+} from "../scripts/handoff.mjs";
+import { installPlugin, resolvePluginTargetDir } from "../scripts/install.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -102,6 +111,8 @@ async function testConfigAndThresholds() {
   assert.equal(DEFAULT_CONFIG.budgetRatio, 0.9);
   assert.equal(DEFAULT_CONFIG.fixedSoftThresholdTokens, 160000);
   assert.equal(DEFAULT_CONFIG.fixedThresholdTokens, 200000);
+  assert.equal(DEFAULT_CONFIG.seamlessMode, false);
+  assert.equal(DEFAULT_CONFIG.autoArchivePrevious, false);
 
   assert.equal(normalizeLanguage(undefined), "en");
   assert.equal(normalizeLanguage(""), "en");
@@ -119,6 +130,8 @@ async function testConfigAndThresholds() {
         mode: "remind_only",
         softBudgetRatio: 0.72,
         budgetRatio: 0.85,
+        seamlessMode: true,
+        autoArchivePrevious: true,
         modelOverrides: {
           "claude-opus": 320000,
           "gemini-pro": { soft: 260000, hard: 300000 },
@@ -130,22 +143,35 @@ async function testConfigAndThresholds() {
     assert.equal(saved.mode, "remind_only");
     assert.equal(saved.softBudgetRatio, 0.72);
     assert.equal(saved.budgetRatio, 0.85);
+    assert.equal(saved.seamlessMode, true);
+    assert.equal(saved.autoArchivePrevious, true);
     assert.deepEqual(saved.modelOverrides["gemini-pro"], { soft: 260000, hard: 300000 });
     const loaded = readConfig(cfgPath);
     assert.deepEqual(loaded, saved);
 
     // Invalid values fall back safely and soft <= hard is enforced
-    const norm = normalizeConfig({ language: "unknown", mode: "replace_delete", softBudgetRatio: 0.95, budgetRatio: 5 });
+    const norm = normalizeConfig({
+      language: "unknown",
+      mode: "replace_delete",
+      softBudgetRatio: 0.95,
+      budgetRatio: 5,
+      seamlessMode: "yes",
+      autoArchivePrevious: 1,
+    });
     assert.equal(norm.language, "en");
     assert.equal(norm.mode, "continue");
     assert.equal(norm.budgetRatio, 0.9);
     assert.equal(norm.softBudgetRatio, 0.9);
+    assert.equal(norm.seamlessMode, false);
+    assert.equal(norm.autoArchivePrevious, false);
 
     // Legacy single-point config compatibility
     const legacy = normalizeConfig({ budgetRatio: 0.75 });
     assert.equal(legacy.language, "en");
     assert.equal(legacy.budgetRatio, 0.75);
     assert.equal(legacy.softBudgetRatio, 0.75);
+    assert.equal(legacy.seamlessMode, false);
+    assert.equal(legacy.autoArchivePrevious, false);
 
     const sampleReport = {
       model_id: "claude-opus-5-5-medium",
@@ -159,6 +185,16 @@ async function testConfigAndThresholds() {
     assert.equal(defResolved.softThreshold, 672000);
     assert.equal(defResolved.threshold, 756000);
     assert.equal(defResolved.hasSoftZone, true);
+    assert.equal(defResolved.seamlessMode, false);
+    assert.equal(defResolved.autoArchivePrevious, false);
+
+    const seamlessResolved = resolveThreshold(
+      sampleReport,
+      { ...DEFAULT_CONFIG, seamlessMode: true, autoArchivePrevious: true },
+      ""
+    );
+    assert.equal(seamlessResolved.seamlessMode, true);
+    assert.equal(seamlessResolved.autoArchivePrevious, true);
 
     const zhResolved = resolveThreshold(sampleReport, { ...DEFAULT_CONFIG, language: "zh" }, "");
     assert.equal(zhResolved.language, "zh");
@@ -223,13 +259,13 @@ async function testPromptLoader() {
     process.env.ANTIGRAVITY_GEMINI_DIR = fakeGemini;
     if (hadCustomBefore) fs.unlinkSync(customPath);
 
-    // 1) 4 built-in presets & bilingual structured sections
-    assert.equal(BUILTIN_PRESETS.length, 4);
+    // 1) 5 built-in presets & bilingual structured sections
+    assert.equal(BUILTIN_PRESETS.length, 5);
     const defInfo = getActivePromptInfo();
     assert.equal(defInfo.id, "default");
     assert.equal(defInfo.language, "en");
     assert.equal(defInfo.isCustom, false);
-    assert.equal(defInfo.templates.length, 4);
+    assert.equal(defInfo.templates.length, 5);
     assert.ok(defInfo.content.includes("Last User Input (Verbatim)"));
     assert.ok(defInfo.content.includes("Plan Outline & Progress Checklist"));
     assert.ok(defInfo.content.includes("References, Links & External Sources"));
@@ -243,6 +279,28 @@ async function testPromptLoader() {
     assert.ok(zhDefInfo.content.includes("最后一次用户输入（完整转载）"));
     assert.ok(zhDefInfo.content.includes("规划大纲"));
     assert.ok(zhDefInfo.content.includes("参考文献"));
+
+    // Seamless mode defaults to codex-seamless when global is default
+    const seamlessInfoEn = getActivePromptInfo({ seamlessMode: true, language: "en" });
+    assert.equal(seamlessInfoEn.id, "codex-seamless");
+    assert.equal(seamlessInfoEn.scope, "seamless");
+    assert.ok(seamlessInfoEn.content.includes("Exact Code / Artifact Anchors"));
+    assert.equal(/[\u4e00-\u9fff]/.test(seamlessInfoEn.content), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(seamlessInfoEn.name), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(seamlessInfoEn.description), false);
+
+    const seamlessInfoZh = getActivePromptInfo({ seamlessMode: true, language: "zh" });
+    assert.equal(seamlessInfoZh.id, "codex-seamless");
+    assert.equal(seamlessInfoZh.scope, "seamless");
+    assert.ok(seamlessInfoZh.content.includes("精确代码/文件锚点"));
+
+    const enSeamlessAlias = getActivePromptInfo({ templateQuery: "无感", language: "en" });
+    assert.equal(enSeamlessAlias.id, "codex-seamless");
+    assert.equal(/[\u4e00-\u9fff]/.test(enSeamlessAlias.content), false);
+
+    const zhSeamlessAlias = getActivePromptInfo({ templateQuery: "codex", language: "zh" });
+    assert.equal(zhSeamlessAlias.id, "codex-seamless");
+    assert.ok(/[\u4e00-\u9fff]/.test(zhSeamlessAlias.content));
 
     // Cross-language alias resolution respects target runtime language
     const enByZhAlias = getActivePromptInfo({ templateQuery: "调研", language: "en" });
@@ -271,7 +329,7 @@ async function testPromptLoader() {
       content: "# 论文交接\n- 完整转载最后输入",
     });
     assert.ok(savedResearch.savedId);
-    assert.equal(savedResearch.templates.length, 5);
+    assert.equal(savedResearch.templates.length, 6);
 
     const rootConv = "11111111-1111-1111-1111-111111111111";
     const childConv = "22222222-2222-2222-2222-222222222222";
@@ -300,26 +358,63 @@ async function testPromptLoader() {
     // Even if global default is changed to coding-strict, grandChildConv still inherits rootConv's research-writing!
     selectPromptTemplate({ scope: "global", templateId: "coding-strict" });
     assert.equal(getActivePromptInfo().id, "coding-strict");
+    assert.equal(getActivePromptInfo({ seamlessMode: true }).id, "coding-strict");
 
-    const inheritedInfo = getActivePromptInfo({ conversationId: grandChildConv });
+    const inheritedInfo = getActivePromptInfo({ conversationId: grandChildConv, seamlessMode: true });
     assert.equal(inheritedInfo.id, "research-writing");
     assert.equal(inheritedInfo.scope, "chain");
     assert.equal(inheritedInfo.inheritedFrom, rootConv);
 
-    // Explicit query by Chinese name overrides conversation setting
+    // Explicit query by Chinese name overrides conversation setting and seamless mode
     const explicitInfo = getActivePromptInfo({
       conversationId: grandChildConv,
       templateQuery: "我的论文版",
+      seamlessMode: true,
     });
     assert.equal(explicitInfo.id, savedResearch.savedId);
     assert.equal(explicitInfo.scope, "explicit");
+
+    // Conversation clearing (templateId: "") on a child with ancestor binding stores @global sentinel and falls back to global
+    const clearedGrandChild = selectPromptTemplate({
+      scope: "conversation",
+      conversationId: grandChildConv,
+      templateId: "",
+    });
+    assert.equal(clearedGrandChild.id, "coding-strict");
+    assert.equal(clearedGrandChild.scope, "global");
+    assert.equal(clearedGrandChild.inheritedFrom, "");
+    assert.equal(
+      readPromptRegistry().conversationTemplates[grandChildConv],
+      GLOBAL_OVERRIDE_SENTINEL
+    );
+
+    selectPromptTemplate({ scope: "global", templateId: "default" });
+    const afterGlobalReset = getActivePromptInfo({ conversationId: grandChildConv });
+    assert.equal(afterGlobalReset.id, "default");
+    assert.equal(afterGlobalReset.scope, "default");
+    const afterGlobalSeamless = getActivePromptInfo({
+      conversationId: grandChildConv,
+      seamlessMode: true,
+    });
+    assert.equal(afterGlobalSeamless.id, "codex-seamless");
+    assert.equal(afterGlobalSeamless.scope, "seamless");
+
+    // Zh preset alias disambiguation ("写作" -> research-writing, "创意写作" -> creative-rp)
+    assert.equal(
+      getActivePromptInfo({ templateQuery: "写作", language: "zh" }).id,
+      "research-writing"
+    );
+    assert.equal(
+      getActivePromptInfo({ templateQuery: "创意写作", language: "zh" }).id,
+      "creative-rp"
+    );
 
     // Delete custom template cleanly
     bindConversationTemplate(childConv, savedResearch.savedId);
     const afterDelete = deletePromptTemplate(savedResearch.savedId, {
       conversationId: childConv,
     });
-    assert.equal(afterDelete.templates.length, 4);
+    assert.equal(afterDelete.templates.length, 5);
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
@@ -367,57 +462,93 @@ async function testContextReportAndFallback() {
     fs.rmSync(fakeGemini, { recursive: true, force: true });
   }
 
-  // 2) Synthetic SQLite DB tail-step real-time accounting test
-  const pbVarint = (n) => {
-    let v = BigInt(n);
-    const out = [];
-    while (true) {
-      const b = Number(v & 0x7fn);
-      v >>= 7n;
-      if (v > 0n) out.push(b | 0x80);
-      else {
-        out.push(b);
-        return Buffer.from(out);
-      }
-    }
-  };
-  const pbBytes = (fn, buf) => Buffer.concat([pbVarint((fn << 3) | 2), pbVarint(buf.length), buf]);
-  const pbStr = (fn, s) => pbBytes(fn, Buffer.from(s, "utf8"));
-  const pbInt = (fn, v) => Buffer.concat([pbVarint((fn << 3) | 0), pbVarint(v)]);
-
-  const tailDir = makeTempDir("ah-sql-");
+  // 2) Explicit db path under antigravity-cli/conversations/ resolves app_dir === "antigravity-cli"
+  const cliGemini = makeTempDir("ah-cli-appdir-");
+  const prevCliGemini = process.env.ANTIGRAVITY_GEMINI_DIR;
   try {
-    const { DatabaseSync } = await import("node:sqlite");
-    const dbFile = path.join(tailDir, "tail-test.db");
-    const db = new DatabaseSync(dbFile);
-    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)");
-    db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
-
-    const chatItem0 = Buffer.concat([pbStr(1, "0: USER_INPUT"), pbInt(3, 100)]);
-    const grp7 = Buffer.concat([pbInt(2, 7), pbInt(4, 100), pbBytes(5, chatItem0)]);
-    const genBlob = pbBytes(1, pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))));
-    db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genBlob);
-
-    db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
-      0, 14, 3, Buffer.alloc(0), Buffer.alloc(0)
+    process.env.ANTIGRAVITY_GEMINI_DIR = cliGemini;
+    const cliConvId = "66666666-7777-8888-9999-000000000001";
+    const cliLogs = path.join(cliGemini, "antigravity-cli", "brain", cliConvId, ".system_generated", "logs");
+    fs.mkdirSync(cliLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(cliLogs, "transcript.jsonl"),
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "CLI check ".repeat(20) }) + "\n",
+      "utf8"
     );
-    const md1 = pbBytes(9, pbInt(3, 500));
-    db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
-      1, 15, 3, md1, Buffer.alloc(0)
-    );
-    const md2 = pbBytes(4, pbStr(3, "a".repeat(400)));
-    const pay2 = pbBytes(140, pbBytes(2, pbStr(1, "b".repeat(4000))));
-    db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
-      2, 132, 3, md2, pay2
-    );
-    db.close();
-
-    const tailRep = await generateContextReport({ db: dbFile });
-    assert.equal(tailRep.error, undefined);
-    assert.equal(tailRep.source, "sqlite");
-    assert.equal(tailRep.used_tokens, 1700);
+    const cliDbMissing = path.join(cliGemini, "antigravity-cli", "conversations", `${cliConvId}.db`);
+    const cliFbRep = await generateContextReport({ db: cliDbMissing });
+    assert.equal(cliFbRep.error, undefined);
+    assert.equal(cliFbRep.source, "transcript_fallback");
+    assert.equal(cliFbRep.app_dir, "antigravity-cli");
   } finally {
-    fs.rmSync(tailDir, { recursive: true, force: true });
+    if (prevCliGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevCliGemini;
+    fs.rmSync(cliGemini, { recursive: true, force: true });
+  }
+
+  // 3) Synthetic SQLite DB tail-step real-time accounting test (gracefully skipped if node:sqlite unavailable)
+  const sqliteMod = await import("node:sqlite").catch(() => null);
+  if (sqliteMod && typeof sqliteMod.DatabaseSync === "function") {
+    const { DatabaseSync } = sqliteMod;
+    const pbVarint = (n) => {
+      let v = BigInt(n);
+      const out = [];
+      while (true) {
+        const b = Number(v & 0x7fn);
+        v >>= 7n;
+        if (v > 0n) out.push(b | 0x80);
+        else {
+          out.push(b);
+          return Buffer.from(out);
+        }
+      }
+    };
+    const pbBytes = (fn, buf) => Buffer.concat([pbVarint((fn << 3) | 2), pbVarint(buf.length), buf]);
+    const pbStr = (fn, s) => pbBytes(fn, Buffer.from(s, "utf8"));
+    const pbInt = (fn, v) => Buffer.concat([pbVarint((fn << 3) | 0), pbVarint(v)]);
+
+    const tailDir = makeTempDir("ah-sql-");
+    try {
+      const dbFile = path.join(tailDir, "tail-test.db");
+      const db = new DatabaseSync(dbFile);
+      db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)");
+      db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+
+      const chatItem0 = Buffer.concat([pbStr(1, "0: USER_INPUT"), pbInt(3, 100)]);
+      const grp7 = Buffer.concat([pbInt(2, 7), pbInt(4, 100), pbBytes(5, chatItem0)]);
+      const genBlob = pbBytes(1, pbBytes(9, pbBytes(10, pbBytes(3, pbBytes(1, grp7)))));
+      db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(0, genBlob);
+
+      db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        0, 14, 3, Buffer.alloc(0), Buffer.alloc(0)
+      );
+      const md1 = pbBytes(9, pbInt(3, 500));
+      db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        1, 15, 3, md1, Buffer.alloc(0)
+      );
+      const md2 = pbBytes(4, pbStr(3, "a".repeat(400)));
+      const pay2 = pbBytes(140, pbBytes(2, pbStr(1, "b".repeat(4000))));
+      db.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        2, 132, 3, md2, pay2
+      );
+      db.close();
+
+      const tailRep = await generateContextReport({ db: dbFile });
+      assert.equal(tailRep.error, undefined);
+      assert.equal(tailRep.source, "sqlite");
+      assert.equal(tailRep.used_tokens, 1700);
+
+      const cliConvDir = path.join(tailDir, "antigravity-cli", "conversations");
+      fs.mkdirSync(cliConvDir, { recursive: true });
+      const cliDbFile = path.join(cliConvDir, "77777777-8888-9999-aaaa-bbbbbbbbbbbb.db");
+      fs.copyFileSync(dbFile, cliDbFile);
+      const cliSqlRep = await generateContextReport({ db: cliDbFile });
+      assert.equal(cliSqlRep.error, undefined);
+      assert.equal(cliSqlRep.source, "sqlite");
+      assert.equal(cliSqlRep.app_dir, "antigravity-cli");
+    } finally {
+      fs.rmSync(tailDir, { recursive: true, force: true });
+    }
   }
 
   // 3) Live SQLite DB parity test (if existing conversation DB exists on machine)
@@ -837,6 +968,195 @@ async function testMcpSearchSliceAndChain() {
     });
     assert.ok(enDirectTimeline.text.includes("Handoff Chain Timeline"));
     assert.equal(/[\u4e00-\u9fff]/.test(enDirectTimeline.text), false);
+
+    // P1: transcript_full.jsonl-only session returns exactly 1 hit under both includeFull: false & true
+    const fullOnlyId = "66666666-6666-6666-6666-666666666666";
+    const fullOnlyLogs = path.join(fakeGemini, "antigravity", "brain", fullOnlyId, ".system_generated", "logs");
+    fs.mkdirSync(fullOnlyLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(fullOnlyLogs, "transcript_full.jsonl"),
+      JSON.stringify({
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-11-26T10:00:00Z",
+        content: "Unique FULL_ONLY_MAGIC_TOKEN inside full transcript only.",
+      }) + "\n",
+      "utf8"
+    );
+    const fullFalse1 = await searchTranscript({
+      conversationId: fullOnlyId,
+      query: "FULL_ONLY_MAGIC_TOKEN",
+      includeFull: false,
+    });
+    assert.equal(fullFalse1.totalMatches, 1);
+    const fullTrue1 = await searchTranscript({
+      conversationId: fullOnlyId,
+      query: "FULL_ONLY_MAGIC_TOKEN",
+      includeFull: true,
+    });
+    assert.equal(fullTrue1.totalMatches, 1);
+    const fullFalse2 = await searchTranscript({
+      conversationId: fullOnlyId,
+      query: "FULL_ONLY_MAGIC_TOKEN",
+      includeFull: false,
+    });
+    assert.equal(fullFalse2.totalMatches, 1);
+    const fullScopeTr = await searchTranscript({
+      conversationId: fullOnlyId,
+      query: "FULL_ONLY_MAGIC_TOKEN",
+      scope: "transcript",
+      includeFull: false,
+    });
+    assert.equal(fullScopeTr.totalMatches, 1);
+
+    // P1: sliceTranscript({ includeTools: "full" }) preserves rec.output
+    const toolOutId = "77777777-1111-2222-3333-444444444444";
+    const toolOutLogs = path.join(fakeGemini, "antigravity", "brain", toolOutId, ".system_generated", "logs");
+    fs.mkdirSync(toolOutLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(toolOutLogs, "transcript.jsonl"),
+      JSON.stringify({
+        step_index: 0,
+        type: "RUN_COMMAND",
+        source: "MODEL",
+        created_at: "2026-11-26T10:10:00Z",
+        content: "Execute test runner",
+        output: "PRESERVED_REC_OUTPUT_ALPHA",
+      }) + "\n",
+      "utf8"
+    );
+    const sliceFullOut = await sliceTranscript({
+      conversationId: toolOutId,
+      startLine: 1,
+      endLine: 2,
+      includeTools: "full",
+      language: "en",
+    });
+    assert.ok(sliceFullOut.text.includes("[output]\nPRESERVED_REC_OUTPUT_ALPHA"));
+
+    // P1: handoff_timeline in turns mode with tight maxChars: 500 makes forward progress
+    const tightId = "88888888-1111-2222-3333-444444444444";
+    const tightLogs = path.join(fakeGemini, "antigravity", "brain", tightId, ".system_generated", "logs");
+    fs.mkdirSync(tightLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(tightLogs, "transcript.jsonl"),
+      [0, 1, 2, 3]
+        .map((i) =>
+          JSON.stringify({
+            step_index: i,
+            type: i % 2 === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+            source: i % 2 === 0 ? "USER_EXPLICIT" : "MODEL",
+            created_at: `2026-11-26T10:20:0${i}Z`,
+            content: `Turn ${i} payload ` + "z".repeat(380),
+          })
+        )
+        .join("\n") + "\n",
+      "utf8"
+    );
+    const tightPage1 = await timelineHandoff({
+      conversationId: tightId,
+      scope: "single",
+      mode: "turns",
+      maxChars: 500,
+      offset: 0,
+      language: "en",
+    });
+    assert.ok(tightPage1.items.length >= 1);
+    assert.ok(typeof tightPage1.nextOffset === "number" && tightPage1.nextOffset > 0);
+    const tightPage2 = await timelineHandoff({
+      conversationId: tightId,
+      scope: "single",
+      mode: "turns",
+      maxChars: 500,
+      offset: tightPage1.nextOffset,
+      language: "en",
+    });
+    assert.equal(tightPage2.offset, tightPage1.nextOffset);
+    assert.ok(tightPage2.items.length >= 1);
+    assert.ok(tightPage2.items[0].line > tightPage1.items[0].line);
+
+    // P1: empty session in mode: "digest" returns non-empty localized compact text without leaking JSON
+    const emptySessionId = "99999999-aaaa-bbbb-cccc-dddddddddddd";
+    const emptyDigestEn = await timelineHandoff({
+      conversationId: emptySessionId,
+      scope: "single",
+      mode: "digest",
+      language: "en",
+    });
+    assert.ok(emptyDigestEn.text.includes("No episode digest"));
+    assert.equal(/[\u4e00-\u9fff]/.test(emptyDigestEn.text), false);
+
+    const emptyDigestZh = await timelineHandoff({
+      conversationId: emptySessionId,
+      scope: "single",
+      mode: "digest",
+      language: "zh",
+    });
+    assert.ok(emptyDigestZh.text.includes("尚未生成历程档案"));
+
+    const emptyRpcCompact = await handleJsonRpcMessage({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "tools/call",
+      params: {
+        name: "handoff_timeline",
+        arguments: {
+          conversationId: emptySessionId,
+          scope: "single",
+          mode: "digest",
+          format: "compact",
+          language: "en",
+        },
+      },
+    });
+    const emptyRpcText = emptyRpcCompact.result.content[0].text;
+    assert.equal(emptyRpcCompact.result.isError, false);
+    assert.ok(emptyRpcText.length > 0);
+    assert.equal(emptyRpcText.trim().startsWith("{"), false);
+    assert.ok(emptyRpcText.includes("No episode digest"));
+
+    // P1: searchIndexedNodes falls back gracefully when DatabaseSync fails & empty-node result has truncated: false
+    const corruptDbPath = path.join(fakeGemini, "corrupt-history.db");
+    fs.writeFileSync(corruptDbPath, "NOT_A_VALID_SQLITE_FILE", "utf8");
+    const fallbackSearch = await searchIndexedNodes({
+      nodes: [
+        {
+          conversationId: enRootId,
+          url: `conversation://${enRootId}`,
+          title: "English Core Task",
+          generation: 0,
+          transcriptPath: enRootTranscript,
+          digestPath: enDigestPath,
+          transcriptExists: true,
+          digestExists: true,
+        },
+      ],
+      query: "EN_ALPHA_TOKEN",
+      dbPath: corruptDbPath,
+    });
+    assert.equal(fallbackSearch.engine, "stream-fallback");
+    assert.ok(fallbackSearch.totalMatches >= 1);
+    assert.ok(fallbackSearch.matches[0].excerpt.includes("EN_ALPHA_TOKEN"));
+
+    const emptyNodesSqlite = await searchIndexedNodes({
+      nodes: [],
+      query: "EN_ALPHA_TOKEN",
+      dbPath: path.join(fakeGemini, "empty-nodes.db"),
+    });
+    assert.equal(emptyNodesSqlite.totalMatches, 0);
+    assert.equal(emptyNodesSqlite.totalReturned, 0);
+    assert.equal(emptyNodesSqlite.truncated, false);
+    assert.deepEqual(emptyNodesSqlite.matches, []);
+
+    const emptyNodesFallback = await searchIndexedNodes({
+      nodes: [],
+      query: "EN_ALPHA_TOKEN",
+      dbPath: corruptDbPath,
+    });
+    assert.equal(emptyNodesFallback.engine, "stream-fallback");
+    assert.equal(emptyNodesFallback.truncated, false);
+    assert.deepEqual(emptyNodesFallback.matches, []);
   } finally {
     if (prevGemini === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
     else process.env.ANTIGRAVITY_GEMINI_DIR = prevGemini;
@@ -911,6 +1231,60 @@ async function testHooksAndHandoffScripts() {
     }).decision,
     "allow"
   );
+  // Additional P1 guard edge cases
+  assert.equal(
+    inspectToolCall({
+      toolCall: {
+        name: "read_file",
+        args: { Path: ".system_generated/logs/transcript.jsonl" },
+      },
+    }).decision,
+    "deny"
+  );
+  assert.equal(
+    inspectToolCall({
+      toolCall: {
+        name: "read_file",
+        args: { Path: "C:/Users/demo/.gemini/antigravity/brain/abc/transcript.jsonl" },
+      },
+    }).decision,
+    "deny"
+  );
+  assert.equal(
+    inspectToolCall({
+      toolCall: {
+        name: "read_file",
+        args: { TargetFile: ".system_generated/logs/transcript_full.jsonl" },
+      },
+    }).decision,
+    "deny"
+  );
+  for (const posixDenyCmd of [
+    "jq . transcript.jsonl",
+    "wc -l transcript.jsonl",
+    "cat < transcript.jsonl",
+    "cat transcript.jsonl # run-tests.mjs",
+  ]) {
+    assert.equal(
+      inspectToolCall({
+        toolCall: {
+          name: "run_command",
+          args: { CommandLine: posixDenyCmd },
+        },
+      }).decision,
+      "deny",
+      `Expected deny for shell command: ${posixDenyCmd}`
+    );
+  }
+  assert.equal(
+    inspectToolCall({
+      toolCall: {
+        name: "run_command",
+        args: { CommandLine: "node tests/run-tests.mjs" },
+      },
+    }).decision,
+    "allow"
+  );
 
   // Subprocess PreToolUse guard test
   const guardRes = await runSubprocess(path.join(ROOT, "hooks", "guard-transcript.js"), {
@@ -974,6 +1348,7 @@ async function testHooksAndHandoffScripts() {
   });
   assert.ok(hardMsgEn.includes("[AUTO_HANDOFF_TRIGGERED]"));
   assert.ok(hardMsgEn.includes("Immediately pause"));
+  assert.ok(hardMsgEn.includes("--conversation-id"));
   assert.equal(/[\u4e00-\u9fff]/.test(hardMsgEn), false);
 
   // Soft-zone + hard-takeover dual-watermark tests (80% - 90% on 840k => 672k - 756k)
@@ -1006,6 +1381,7 @@ async function testHooksAndHandoffScripts() {
   });
   assert.ok(softAdvisoryMsg.includes("[AUTO_HANDOFF_ADVISORY]"));
   assert.ok(softAdvisoryMsg.includes("choose a clean handoff moment"));
+  assert.ok(softAdvisoryMsg.includes("--conversation-id"));
   assert.equal(/[\u4e00-\u9fff]/.test(softAdvisoryMsg), false);
 
   const softRemindMsg = buildSystemMessage({
@@ -1036,6 +1412,7 @@ async function testHooksAndHandoffScripts() {
   });
   assert.ok(softAdvisoryMsgZh.includes("[AUTO_HANDOFF_ADVISORY]"));
   assert.ok(softAdvisoryMsgZh.includes("自主择机交接提示"));
+  assert.ok(softAdvisoryMsgZh.includes("--conversation-id"));
 
   const hardMsgZh = buildSystemMessage({
     conversationId: "11111111-1111-1111-1111-111111111111",
@@ -1050,6 +1427,7 @@ async function testHooksAndHandoffScripts() {
   });
   assert.ok(hardMsgZh.includes("[AUTO_HANDOFF_TRIGGERED]"));
   assert.ok(hardMsgZh.includes("立即暂停"));
+  assert.ok(hardMsgZh.includes("--conversation-id"));
 
   const softRemindMsgZh = buildSystemMessage({
     conversationId: "11111111-1111-1111-1111-111111111111",
@@ -1064,6 +1442,72 @@ async function testHooksAndHandoffScripts() {
   });
   assert.ok(softRemindMsgZh.includes("[AUTO_HANDOFF_SOFT_REMINDER]"));
   assert.ok(softRemindMsgZh.includes("仅提醒"));
+
+  // Seamless mode buildSystemMessage tests (en zero-CJK + zh, soft + hard)
+  const seamlessEnPrompt = getActivePromptInfo({ language: "en", seamlessMode: true });
+  const seamlessZhPrompt = getActivePromptInfo({ language: "zh", seamlessMode: true });
+  const seamlessEnCfg = { ...DEFAULT_CONFIG, seamlessMode: true };
+  const seamlessZhCfg = { ...zhConfig, seamlessMode: true };
+
+  const seamlessSoftEn = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    resolved: evSoft.resolved,
+    config: seamlessEnCfg,
+    triggerReason: evSoft.triggerReason,
+    triggerLevel: "soft",
+    promptInfo: seamlessEnPrompt,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(seamlessSoftEn.includes("[AUTO_HANDOFF_ADVISORY]"));
+  assert.ok(seamlessSoftEn.includes("Codex-style seamless"));
+  assert.ok(seamlessSoftEn.includes("400-1,000"));
+  assert.equal(/[\u4e00-\u9fff]/.test(seamlessSoftEn), false);
+
+  const seamlessHardEn = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: fakeReport,
+    resolved: evCompacted.resolved,
+    config: seamlessEnCfg,
+    triggerReason: "compacted",
+    triggerLevel: "hard",
+    promptInfo: seamlessEnPrompt,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(seamlessHardEn.includes("[AUTO_HANDOFF_TRIGGERED]"));
+  assert.ok(seamlessHardEn.includes("Codex-style seamless"));
+  assert.ok(seamlessHardEn.includes("400-1,000"));
+  assert.equal(/[\u4e00-\u9fff]/.test(seamlessHardEn), false);
+
+  const seamlessSoftZh = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: softReport,
+    resolved: evSoft.resolved,
+    config: seamlessZhCfg,
+    triggerReason: evSoft.triggerReason,
+    triggerLevel: "soft",
+    promptInfo: seamlessZhPrompt,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(seamlessSoftZh.includes("[AUTO_HANDOFF_ADVISORY]"));
+  assert.ok(seamlessSoftZh.includes("无感极速交接"));
+
+  const seamlessHardZh = buildSystemMessage({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: fakeReport,
+    resolved: evCompacted.resolved,
+    config: seamlessZhCfg,
+    triggerReason: "compacted",
+    triggerLevel: "hard",
+    promptInfo: seamlessZhPrompt,
+    transcriptPath: "/tmp/transcript.jsonl",
+    handoffScriptPath: path.join(ROOT, "scripts", "handoff.mjs"),
+  });
+  assert.ok(seamlessHardZh.includes("[AUTO_HANDOFF_TRIGGERED]"));
+  assert.ok(seamlessHardZh.includes("无感极速交接"));
 
   // Second PreInvocation inside soft zone does not spam again
   const evSoftRepeat = evaluateHandoffTrigger({
@@ -1269,6 +1713,74 @@ async function testHooksAndHandoffScripts() {
   assert.ok(promptPreviewZh.includes("请勿凭记忆猜测"));
   assert.ok(promptPreviewZh.includes("原生压缩警示"));
 
+  const seamlessPreviewEn = buildHandoffPrompt({
+    origTitle: "Demo",
+    currentId: "11111111-1111-1111-1111-111111111111",
+    absSummaryPath: "/tmp/summary.md",
+    summaryContent: "# Working Brief",
+    transcriptPath: "/tmp/transcript.jsonl",
+    fullTranscriptPath: "/tmp/transcript_full.jsonl",
+    fullExists: false,
+    compacted: true,
+    seamlessMode: true,
+    templateId: "codex-seamless",
+    language: "en",
+  });
+  assert.equal(seamlessPreviewEn.includes("[!NOTE]"), false);
+  assert.ok(seamlessPreviewEn.includes("AUTO_HANDOFF_SEAMLESS"));
+  assert.ok(seamlessPreviewEn.includes("do NOT mention handoff"));
+  assert.ok(seamlessPreviewEn.includes("re-reading full files"));
+  assert.ok(seamlessPreviewEn.includes("handoff_search_chain"));
+  assert.equal(/[\u4e00-\u9fff]/.test(seamlessPreviewEn), false);
+
+  const seamlessPreviewZh = buildHandoffPrompt({
+    origTitle: "测试项目",
+    currentId: "11111111-1111-1111-1111-111111111111",
+    absSummaryPath: "/tmp/summary.md",
+    summaryContent: "# 工作记忆卡片",
+    transcriptPath: "/tmp/transcript.jsonl",
+    fullTranscriptPath: "/tmp/transcript_full.jsonl",
+    fullExists: false,
+    compacted: true,
+    seamlessMode: true,
+    templateId: "codex-seamless",
+    language: "zh",
+  });
+  assert.equal(seamlessPreviewZh.includes("[!NOTE]"), false);
+  assert.ok(seamlessPreviewZh.includes("AUTO_HANDOFF_SEAMLESS"));
+  assert.ok(seamlessPreviewZh.includes("严禁向用户提及交接"));
+  assert.ok(seamlessPreviewZh.includes("禁止重读整文件"));
+  assert.ok(seamlessPreviewZh.includes("handoff_search_chain"));
+
+  // archivePreviousConversation mock RPC tests
+  const rpcCalls = [];
+  const archOk = await archivePreviousConversation({
+    baseUrl: "http://127.0.0.1:9999",
+    csrfToken: "tok",
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    callRpc: async (baseUrl, csrfToken, method, body) => {
+      rpcCalls.push({ baseUrl, csrfToken, method, body });
+      return {};
+    },
+  });
+  assert.deepEqual(archOk, { archived: true });
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].method, "UpdateConversation");
+  assert.deepEqual(rpcCalls[0].body, {
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    annotations: { archived: true },
+  });
+
+  const archErr = await archivePreviousConversation({
+    baseUrl: "http://127.0.0.1:9999",
+    csrfToken: "tok",
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    callRpc: async () => {
+      throw new Error("RPC boom");
+    },
+  });
+  assert.deepEqual(archErr, { archived: false, error: "RPC boom" });
+
   execFileSync(process.execPath, [path.join(ROOT, "scripts", "handoff.mjs"), "--dry-run"], {
     stdio: "pipe",
   });
@@ -1291,6 +1803,120 @@ async function testHooksAndHandoffScripts() {
   assert.equal(resolvedPromptZh.id, "coding-strict");
   assert.equal(resolvedPromptZh.language, "zh");
   assert.ok(/[\u4e00-\u9fff]/.test(resolvedPromptZh.content));
+
+  const tmpPromptGemini = makeTempDir("ah-cli-seamless-");
+  try {
+    const resolveSeamlessEn = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: ["--resolve-prompt", "--seamless", "--lang", "en"],
+      env: { ANTIGRAVITY_GEMINI_DIR: tmpPromptGemini },
+    });
+    assert.equal(resolveSeamlessEn.code, 0);
+    const parsedSeamlessEn = JSON.parse(resolveSeamlessEn.stdout);
+    assert.equal(parsedSeamlessEn.id, "codex-seamless");
+    assert.equal(parsedSeamlessEn.scope, "seamless");
+    assert.equal(parsedSeamlessEn.seamlessMode, true);
+    assert.equal(/[\u4e00-\u9fff]/.test(parsedSeamlessEn.content), false);
+
+    const resolveNoSeamless = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: ["--resolve-prompt", "--no-seamless", "--lang", "zh"],
+      env: { ANTIGRAVITY_GEMINI_DIR: tmpPromptGemini },
+    });
+    assert.equal(resolveNoSeamless.code, 0);
+    const parsedNoSeamless = JSON.parse(resolveNoSeamless.stdout);
+    assert.equal(parsedNoSeamless.id, "default");
+    assert.equal(parsedNoSeamless.scope, "default");
+    assert.equal(parsedNoSeamless.seamlessMode, false);
+
+    // handoff.mjs --help and --template=coding-strict equals-form flag parsing
+    const handoffHelpRes = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: ["--help"],
+    });
+    assert.equal(handoffHelpRes.code, 0);
+    assert.ok(handoffHelpRes.stdout.includes("Antigravity Auto Handoff Runner"));
+
+    const eqTemplateRes = await runSubprocess(path.join(ROOT, "scripts", "handoff.mjs"), {
+      args: ["--resolve-prompt", "--template=coding-strict"],
+      env: { ANTIGRAVITY_GEMINI_DIR: tmpPromptGemini },
+    });
+    assert.equal(eqTemplateRes.code, 0);
+    const eqTemplateJson = JSON.parse(eqTemplateRes.stdout);
+    assert.equal(eqTemplateJson.id, "coding-strict");
+    assert.equal(eqTemplateJson.scope, "explicit");
+  } finally {
+    fs.rmSync(tmpPromptGemini, { recursive: true, force: true });
+  }
+
+  // P0: Symlinked / junctioned entry invocation still executes as main entry
+  const symBase = makeTempDir("ah-symlink-entry-");
+  const symRoot = path.join(symBase, "linked-plugin");
+  try {
+    fs.symlinkSync(ROOT, symRoot, process.platform === "win32" ? "junction" : "dir");
+
+    const symHandoff = await runSubprocess(path.join(symRoot, "scripts", "handoff.mjs"), {
+      args: ["--dry-run"],
+    });
+    assert.equal(symHandoff.code, 0);
+    assert.equal(JSON.parse(symHandoff.stdout).dryRun, true);
+
+    const symInstallHelp = await runSubprocess(path.join(symRoot, "scripts", "install.mjs"), {
+      args: ["--help"],
+    });
+    assert.equal(symInstallHelp.code, 0);
+    assert.ok(symInstallHelp.stdout.includes("Antigravity Auto Handoff Installer"));
+
+    const symGuard = await runSubprocess(path.join(symRoot, "hooks", "guard-transcript.js"), {
+      stdin: JSON.stringify({
+        toolCall: {
+          name: "read_file",
+          args: { Path: ".system_generated/logs/transcript.jsonl" },
+        },
+      }),
+    });
+    assert.equal(symGuard.code, 0);
+    assert.equal(JSON.parse(symGuard.stdout).decision, "deny");
+  } finally {
+    fs.rmSync(symBase, { recursive: true, force: true });
+  }
+
+  // P1: resolvePluginTargetDir(["--target=..."]) and dangling/broken symlink handling in installPlugin
+  const eqTargetSample = path.join(os.tmpdir(), "ah-custom-target-dir");
+  assert.equal(
+    resolvePluginTargetDir([`--target=${eqTargetSample}`]),
+    path.resolve(eqTargetSample)
+  );
+
+  const danglingBase = makeTempDir("ah-dangling-inst-");
+  try {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const createDangling = (linkPath, deadName) => {
+      const deadDir = path.join(danglingBase, deadName);
+      fs.mkdirSync(deadDir, { recursive: true });
+      fs.symlinkSync(deadDir, linkPath, linkType);
+      fs.rmSync(deadDir, { recursive: true, force: true });
+    };
+
+    const targetUninstall = path.join(danglingBase, "target-uninstall");
+    createDangling(targetUninstall, "dead-un");
+    const danglingUn = installPlugin({ targetDir: targetUninstall, uninstall: true });
+    assert.equal(danglingUn.existed, true);
+    assert.throws(() => fs.lstatSync(targetUninstall));
+
+    const targetLink = path.join(danglingBase, "target-link");
+    createDangling(targetLink, "dead-lk");
+    const danglingLk = installPlugin({ targetDir: targetLink, link: true });
+    assert.equal(danglingLk.action, "link");
+    assert.equal(fs.lstatSync(targetLink).isSymbolicLink(), true);
+    assert.ok(fs.existsSync(path.join(targetLink, "plugin.json")));
+
+    const targetCopy = path.join(danglingBase, "target-copy");
+    createDangling(targetCopy, "dead-cp");
+    const danglingCp = installPlugin({ targetDir: targetCopy, lang: "en" });
+    assert.equal(danglingCp.action, "copy");
+    assert.equal(fs.lstatSync(targetCopy).isSymbolicLink(), false);
+    assert.ok(fs.existsSync(path.join(targetCopy, "plugin.json")));
+  } finally {
+    fs.rmSync(danglingBase, { recursive: true, force: true });
+  }
 
   // 4) install.mjs copy + bilingual locale sync + preserve config + presets + uninstall in temp target
   const tmpTarget = path.join(makeTempDir("ah-inst-"), "auto-handoff");
@@ -1380,7 +2006,7 @@ async function testStaticHygieneAndSyntax() {
     assert.ok(sidecarZh[k].length > 0, `Empty zh locale string for key: ${k}`);
   }
 
-  // Zero CJK in all 12 pure-English repo files
+  // Zero CJK in all 13 pure-English repo files
   const pureEnglishFiles = [
     "plugin.json",
     "rules/AGENTS.md",
@@ -1392,6 +2018,7 @@ async function testStaticHygieneAndSyntax() {
     "prompts/presets/coding-strict.md",
     "prompts/presets/research-writing.md",
     "prompts/presets/creative-rp.md",
+    "prompts/presets/codex-seamless.md",
     "sidecars/handoff/locales/en.json",
     "sidecars/handoff/index.html",
   ];
@@ -1411,6 +2038,48 @@ async function testStaticHygieneAndSyntax() {
       fs.readFileSync(path.join(ROOT, enRel), "utf8"),
       `${rootRel} does not match ${enRel}`
     );
+  }
+
+  // Built-in preset aliases have zero duplicates across en and zh
+  for (const lang of ["en", "zh"]) {
+    const seenAliases = new Set();
+    for (const preset of getBuiltinPresets(lang)) {
+      for (const alias of preset.aliases) {
+        const key = alias.trim().toLowerCase();
+        assert.equal(
+          seenAliases.has(key),
+          false,
+          `Duplicate preset alias "${alias}" in ${lang}`
+        );
+        seenAliases.add(key);
+      }
+    }
+  }
+
+  // getApiErrorMessages("en") & ("zh") parity + zero CJK in "en"
+  const apiErrEn = getApiErrorMessages("en");
+  const apiErrZh = getApiErrorMessages("zh");
+  const errKeysEn = Object.keys(apiErrEn).sort();
+  const errKeysZh = Object.keys(apiErrZh).sort();
+  assert.deepEqual(errKeysEn, errKeysZh);
+  for (const k of errKeysEn) {
+    assert.equal(typeof apiErrEn[k], "string");
+    assert.ok(apiErrEn[k].length > 0, `Empty en API error message: ${k}`);
+    assert.equal(/[\u4e00-\u9fff]/.test(apiErrEn[k]), false, `Unexpected CJK in en API error: ${k}`);
+    assert.equal(typeof apiErrZh[k], "string");
+    assert.ok(apiErrZh[k].length > 0, `Empty zh API error message: ${k}`);
+  }
+
+  // Sidecar HTML data-i18n* and t('...') keys (including monitor.cat.*) all exist in en.json & zh.json
+  const html = fs.readFileSync(path.join(ROOT, "sidecars", "handoff", "index.html"), "utf8");
+  const htmlKeys = new Set();
+  for (const m of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) htmlKeys.add(m[1]);
+  for (const m of html.matchAll(/\bt\(\s*['"]([^'"]+)['"]/g)) htmlKeys.add(m[1]);
+  for (const m of html.matchAll(/monitor\.cat\.[a-z_]+/g)) htmlKeys.add(m[0]);
+  assert.ok(htmlKeys.size > 0);
+  for (const k of htmlKeys) {
+    assert.ok(k in sidecarEn, `Missing sidecar en.json key referenced in index.html: ${k}`);
+    assert.ok(k in sidecarZh, `Missing sidecar zh.json key referenced in index.html: ${k}`);
   }
 
   const jsFiles = [
@@ -1434,7 +2103,6 @@ async function testStaticHygieneAndSyntax() {
     execFileSync(process.execPath, ["--check", path.join(ROOT, rel)], { stdio: "pipe" });
   }
 
-  const html = fs.readFileSync(path.join(ROOT, "sidecars", "handoff", "index.html"), "utf8");
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scripts.length >= 1);
   for (const m of scripts) {

@@ -226,7 +226,8 @@ async function buildReport(conversationId, workspaceUri) {
   });
 
   if (!baseReport || baseReport.error) {
-    return baseReport || { error: 'failed', message: 'Empty context report' };
+    const msgs = getApiErrorMessages(config.language);
+    return baseReport || { error: 'failed', message: msgs.emptyContextReport };
   }
 
   const threshold = resolveThreshold(baseReport, config);
@@ -302,11 +303,12 @@ app.api('/api/config', async () => {
 }, 'GET');
 
 app.api('/api/config', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   try {
-    const prevCfg = await readConfig();
     const patch = data && typeof data === 'object' ? data : {};
     const updated = await writeConfig(patch);
-    if (prevCfg.language !== updated.language) {
+    if (cfg.language !== updated.language) {
       try {
         syncStaticLocaleFiles(PLUGIN_ROOT, updated.language);
       } catch {
@@ -316,21 +318,26 @@ app.api('/api/config', async (data) => {
     cache.clear();
     return updated;
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Invalid configuration' }, 400);
+    return jsonResponse({ error: err.message || msgs.invalidConfig }, 400);
   }
 }, 'POST');
 
 app.api('/api/prompt', async (data) => {
   const cfg = await readConfig();
   const conversationId = String(data?.conversationId || '').trim();
-  return await getActivePromptInfo({ conversationId, language: cfg.language });
+  return await getActivePromptInfo({
+    conversationId,
+    language: cfg.language,
+    seamlessMode: Boolean(cfg.seamlessMode),
+  });
 }, 'GET');
 
 app.api('/api/prompt', async (data) => {
   const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   const content = typeof data?.content === 'string' ? data.content : '';
   if (!content.trim()) {
-    return jsonResponse({ error: 'Prompt content cannot be empty.' }, 400);
+    return jsonResponse({ error: msgs.emptyPromptContent }, 400);
   }
   try {
     if (
@@ -349,49 +356,59 @@ app.api('/api/prompt', async (data) => {
         conversationId: String(data?.conversationId || '').trim(),
         setForConversation: Boolean(data?.setForConversation),
         language: cfg.language,
+        seamlessMode: Boolean(cfg.seamlessMode),
       });
     }
-    return await saveCustomPrompt(content, { language: cfg.language });
+    return await saveCustomPrompt(content, {
+      language: cfg.language,
+      seamlessMode: Boolean(cfg.seamlessMode),
+    });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Failed to save custom prompt.' }, 400);
+    return jsonResponse({ error: err.message || msgs.savePromptFailed }, 400);
   }
 }, 'POST');
 
 app.api('/api/prompt/select', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   try {
-    const cfg = await readConfig();
     return await selectPromptTemplate({
       scope: data?.scope === 'conversation' ? 'conversation' : 'global',
       templateId: String(data?.templateId || '').trim(),
       conversationId: String(data?.conversationId || '').trim(),
       language: cfg.language,
+      seamlessMode: Boolean(cfg.seamlessMode),
     });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Failed to select prompt template.' }, 400);
+    return jsonResponse({ error: err.message || msgs.selectPromptFailed }, 400);
   }
 }, 'POST');
 
 app.api('/api/prompt/delete', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   try {
-    const cfg = await readConfig();
     return await deletePromptTemplate(String(data?.id || '').trim(), {
       conversationId: String(data?.conversationId || '').trim(),
       language: cfg.language,
+      seamlessMode: Boolean(cfg.seamlessMode),
     });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Failed to delete prompt template.' }, 400);
+    return jsonResponse({ error: err.message || msgs.deletePromptFailed }, 400);
   }
 }, 'POST');
 
 app.api('/api/prompt/reset', async (data) => {
+  const cfg = await readConfig();
+  const msgs = getApiErrorMessages(cfg.language);
   try {
-    const cfg = await readConfig();
     return await resetCustomPrompt({
       conversationId: String(data?.conversationId || '').trim(),
       language: cfg.language,
+      seamlessMode: Boolean(cfg.seamlessMode),
     });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Failed to reset custom prompt.' }, 400);
+    return jsonResponse({ error: err.message || msgs.resetPromptFailed }, 400);
   }
 }, 'POST');
 
@@ -455,7 +472,7 @@ app.api('/api/history/search', async (data) => {
       language: cfg.language,
     });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Search failed' }, 400);
+    return jsonResponse({ error: err.message || msgs.searchFailed }, 400);
   }
 }, 'GET');
 
@@ -478,7 +495,7 @@ app.api('/api/history/timeline', async (data) => {
       language: cfg.language,
     });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Timeline failed' }, 400);
+    return jsonResponse({ error: err.message || msgs.timelineFailed }, 400);
   }
 }, 'GET');
 
@@ -511,7 +528,7 @@ app.api('/api/history/slice', async (data) => {
       language: cfg.language,
     });
   } catch (err) {
-    return jsonResponse({ error: err.message || 'Slice failed' }, 400);
+    return jsonResponse({ error: err.message || msgs.sliceFailed }, 400);
   }
 }, 'GET');
 

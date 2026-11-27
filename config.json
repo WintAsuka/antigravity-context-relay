@@ -10,5 +10,7 @@
   "minThresholdTokens": 80000,
   "retriggerDeltaTokens": 30000,
   "handoffOnCompacted": true,
+  "seamlessMode": false,
+  "autoArchivePrevious": false,
   "modelOverrides": {}
 }

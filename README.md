@@ -11,8 +11,8 @@ A **standalone, zero-dependency** context monitor, dynamic auto-handoff controll
 | Dimension | Antigravity Native Compaction | Antigravity Auto Handoff |
 |---|---|---|
 | **Handoff Threshold** | Hard-coded policy caps per model profile (often 128K / 256K / 512K) that frequently ignore custom overrides. | Fully user-controlled **Soft Advisory → Hard Takeover** zones (e.g. `80% – 90%`) or single-point caps via side panel or `config.json`: `%` of `request_budget_tokens`, `%` of native window, fixed token range, and per-model overrides (`modelOverrides`). |
-| **Summary Prompt Freedom** | Locked internal prompt templates (some profiles delegate summarization to smaller models or inject self-limiting `RESUME RULES` telling the agent not to re-read files or run `git diff`). | 4 built-in scenario presets + unlimited custom templates stored in `~/.gemini/auto-handoff/prompts/`, editable in the side panel, selectable via `/handoff <template>`, and inherited across `(Part N)` / `(续N)` chains. |
-| **History & Lineage Protection** | Evicts raw tool outputs from active history; repeated compactions cause `summary(summary)` drift until early segments are effectively lost. | Never mutates raw transcripts. Persists full lineage in `~/.gemini/auto-handoff/chains.json` and exposes `handoff_list_chain` / `handoff_search_chain` / `handoff_search` / `handoff_slice` MCP tools (with a `PreToolUse` full-read guard) for lossless on-demand recall. |
+| **Summary Prompt Freedom** | Locked internal prompt templates (some profiles delegate summarization to smaller models or inject self-limiting `RESUME RULES` telling the agent not to re-read files or run `git diff`). | 5 built-in scenario presets (including `codex-seamless`) + unlimited custom templates stored in `~/.gemini/auto-handoff/prompts/`, editable in the side panel, selectable via `/handoff <template>`, and inherited across `(Part N)` / `(续N)` chains. |
+| **History & Lineage Protection** | Evicts raw tool outputs from active history; repeated compactions cause `summary(summary)` drift until early segments are effectively lost. | Never mutates raw transcripts. Persists full lineage in `~/.gemini/auto-handoff/chains.json` and exposes `handoff_timeline` / `handoff_list_chain` / `handoff_search_chain` / `handoff_search` / `handoff_slice` MCP tools (with a `PreToolUse` full-read guard) for lossless on-demand recall. |
 | **Prefix Cache & Cost Behavior** | Rewrites earlier prompt history in-place mid-session, immediately invalidating prefix caches (`cache_read_tokens → 0`) and often triggering redundant full-file re-reads. | Keeps prefix append-only and cache-stable throughout each generation; cleanly rolls over at your chosen sweet-spot watermark with exact file/line maps so the next generation avoids blind re-read thrashing. |
 | **Long-Horizon Relay** | Can stall mid-loop or drift off constraints after repeated inline checkpoints. | Automatically pauses mid-task (`PreInvocation`) or at turn end (`Stop`), writes an anchored summary, spawns `<Title> (Part N)` (or `(续N)` in Chinese mode) inheriting title/model/project/permissions, and dispatches the continuation prompt immediately. |
 
@@ -28,17 +28,18 @@ A **standalone, zero-dependency** context monitor, dynamic auto-handoff controll
   - **`PreInvocation` + `Stop` dual guard**: Pauses in-progress tool loops mid-task (`PreInvocation`) and catches final-reply crossings (`Stop` on `NO_TOOL_CALL`) before waiting for another user message.
 - **Configurable Dual-Watermark Trigger Zones**: Configure a **Soft Advisory → Hard Takeover** interval (default `80% – 90%` of `request_budget_tokens`) across `% of request_budget_tokens`, `% of native limit_tokens`, fixed token ceilings (`fixedSoftThresholdTokens` – `fixedThresholdTokens`), or per-model overrides (`modelOverrides` supporting both numbers and `{ soft, hard }`). Entering the soft zone nudges the agent once (without interrupting mid-step edits) so it can finish the current milestone and proactively hand off cleanly; crossing the hard threshold or triggering native `compacted=true` immediately enforces takeover via `PreInvocation` + `Stop` (`continue` or `remind_only` mode). Set soft equal to hard to collapse back to single-point triggering.
 - **Multi-Template Prompt Manager & Chain Inheritance**:
-  - Ships with **4 built-in scenario presets**:
+  - Ships with **5 built-in scenario presets**:
     - `default`: General-purpose structured template (anchored root goal, hard constraints, verbatim last user input, plan checklist, file/line map, dead ends, references, and next step).
     - `coding-strict`: Software engineering & debugging (repo state, API contracts, verification outputs, dead ends).
     - `research-writing`: Technical research & long-form writing (research questions, outline progress, verified URLs/sources, open gaps).
     - `creative-rp`: Creative writing & interactive storytelling (world rules, character states, plot threads/tokens, style constraints).
+    - `codex-seamless`: Ultra-concise Codex-style working memory (~400–1,000 words, anti-re-read anchors, no manual `<!-- EPISODE_DIGEST -->` required) paired with `seamlessMode` for fast invisible continuation while retaining `(Part N)` / `(续N)` titles.
   - Create, clone, edit, and delete unlimited custom templates persisted in `~/.gemini/auto-handoff/prompts/`.
   - **Per-chain inheritance**: Binding a template to a conversation (in the side panel or via `/handoff <template>`) automatically inherits down to `(Part 2)`, `(Part 3)`, ..., unless changed.
 - **Anti-Bloat Transcript Retrieval (`mcp/history-server.mjs` + `PreToolUse` guard + Persistent Chain Registry)**:
   - Stores multi-generation handoff lineage permanently in `~/.gemini/auto-handoff/chains.json`.
   - Blocks unbounded full-file reads of `transcript*.jsonl` via `PreToolUse`.
-  - Exposes `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, and `handoff_slice` MCP tools (plus a visual Chain History tab in the side panel) with standard MCP `instructions` and proactive retrieval rules in `rules/AGENTS.md`.
+  - Exposes `handoff_timeline`, `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, and `handoff_slice` MCP tools (plus a visual Chain History tab in the side panel) with standard MCP `instructions` and proactive retrieval rules in `rules/AGENTS.md`.
 
 ## Recommended Pairings
 
@@ -80,6 +81,8 @@ All settings can be edited visually in the side panel or directly in `config.jso
 | `minThresholdTokens` | `80000` | Minimum threshold floor for ratio-based budgets |
 | `retriggerDeltaTokens` | `30000` | Cooldown token delta before re-triggering hard takeover in the same session |
 | `handoffOnCompacted` | `true` | Immediately trigger handoff if native compaction (`compacted=true`) is detected |
+| `seamlessMode` | `false` | Codex-style seamless mode: defaults to `codex-seamless` when global template is `default`, uses a compact invisible continuation frame, and keeps `(Part N)` / `(续N)` titles |
+| `autoArchivePrevious` | `false` | Archive the previous conversation via `UpdateConversation` only after creating the continuation session and recording chain links succeed |
 | `modelOverrides` | `{}` | Map of model ID/name pattern -> number (hard threshold, soft scaled) or `{ "soft": N, "hard": M }` |
 
 Environment overrides:

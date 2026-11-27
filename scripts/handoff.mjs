@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { getStatePath, findTranscriptPaths, getDigestPath } from "../lib/paths.mjs";
+import {
+  getStatePath,
+  findTranscriptPaths,
+  getDigestPath,
+  isMainEntry,
+} from "../lib/paths.mjs";
 import { normalizeLanguage, readConfig } from "../lib/config.mjs";
 import { generateContextReport } from "../lib/context-report.mjs";
 import { getChainForConversation, recordHandoffLink } from "../lib/chains.mjs";
@@ -71,9 +77,48 @@ export function buildHandoffPrompt({
   compacted,
   templateName = "",
   templateScope = "",
+  seamlessMode = false,
+  templateId = "",
   language = "en",
 }) {
   const lang = normalizeLanguage(language);
+  const isSeamless = Boolean(seamlessMode || templateId === "codex-seamless");
+
+  if (isSeamless) {
+    if (lang === "zh") {
+      const lines = [
+        `<!-- AUTO_HANDOFF_SEAMLESS prev=${currentId} transcript=${transcriptPath} summary=${absSummaryPath} -->`,
+        `[SEAMLESS_CONTINUATION_DIRECTIVES]`,
+        `- 将下方工作记忆视为当前会话的连续上下文，假装从未发生过任何压缩、交接或会话切换——严禁向用户提及交接、摘要、压缩或“上一轮对话”，也不要向用户复述本总结。`,
+        `- 严格遵守所有硬约束并立即继续推进未完成任务，或直接自然回答用户问题。`,
+        `- 信任下方精确文件路径、符号名与行号锚点——请用窄范围切片读取或 \`ctx_search\` 精准查看，禁止重读整文件。`,
+        `- 若需要补充早期细节，请静默调用 \`handoff_search_chain\` / \`handoff_slice\` 核实（严禁直接读取完整 \`transcript*.jsonl\`）。`,
+      ];
+      if (compacted) {
+        lines.push(
+          `- ⚠️ 提示：先前半段曾触发原生压缩（compacted），若对早期约束或原话有疑问，先静默通过 \`handoff_search_chain\` 核实。`
+        );
+      }
+      lines.push("", summaryContent);
+      return lines.join("\n");
+    }
+
+    const lines = [
+      `<!-- AUTO_HANDOFF_SEAMLESS prev=${currentId} transcript=${transcriptPath} summary=${absSummaryPath} -->`,
+      `[SEAMLESS_CONTINUATION_DIRECTIVES]`,
+      `- Treat the brief below as continuous working memory as if no compaction, handoff, or session split occurred — do NOT mention handoff, compaction, summaries, or previous sessions, and do NOT recap the summary to the user.`,
+      `- Immediately resume remaining tasks or answer naturally while strictly honoring all hard constraints.`,
+      `- Trust the exact file paths, symbols, and line anchors below — use narrow line reads or \`ctx_search\` instead of re-reading full files.`,
+      `- Silently verify any missing early details via \`handoff_search_chain\` / \`handoff_slice\` (never read full \`transcript*.jsonl\` files directly).`,
+    ];
+    if (compacted) {
+      lines.push(
+        `- Note: Native compaction occurred earlier in this lineage; silently verify early constraints via \`handoff_search_chain\` if uncertain.`
+      );
+    }
+    lines.push("", summaryContent);
+    return lines.join("\n");
+  }
 
   if (lang === "zh") {
     const lines = [
@@ -144,23 +189,64 @@ function parseArgs(argv) {
     template: "",
     conversationId: "",
     lang: "",
+    seamless: null,
+    archivePrevious: null,
     resolvePrompt: false,
     dryRun: false,
+    help: false,
+  };
+  const takeValue = (arg, idx) => {
+    const eqIdx = arg.indexOf("=");
+    if (eqIdx >= 0) return { val: arg.slice(eqIdx + 1), step: 0 };
+    if (idx + 1 < argv.length) return { val: argv[idx + 1], step: 1 };
+    return { val: "", step: 0 };
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--summary-file" && i + 1 < argv.length) {
-      opts.summaryFile = argv[++i];
-    } else if (arg === "--digest-file" && i + 1 < argv.length) {
-      opts.digestFile = argv[++i];
-    } else if (arg === "--model" && i + 1 < argv.length) {
-      opts.model = argv[++i];
-    } else if ((arg === "--template" || arg === "-t") && i + 1 < argv.length) {
-      opts.template = argv[++i];
-    } else if (arg === "--conversation-id" && i + 1 < argv.length) {
-      opts.conversationId = argv[++i];
-    } else if ((arg === "--lang" || arg === "-l") && i + 1 < argv.length) {
-      opts.lang = argv[++i];
+    if (arg === "--help" || arg === "-h") {
+      opts.help = true;
+    } else if (arg === "--summary-file" || arg.startsWith("--summary-file=")) {
+      const { val, step } = takeValue(arg, i);
+      opts.summaryFile = val;
+      i += step;
+    } else if (arg === "--digest-file" || arg.startsWith("--digest-file=")) {
+      const { val, step } = takeValue(arg, i);
+      opts.digestFile = val;
+      i += step;
+    } else if (arg === "--model" || arg.startsWith("--model=")) {
+      const { val, step } = takeValue(arg, i);
+      opts.model = val;
+      i += step;
+    } else if (
+      arg === "--template" ||
+      arg === "-t" ||
+      arg.startsWith("--template=") ||
+      arg.startsWith("-t=")
+    ) {
+      const { val, step } = takeValue(arg, i);
+      opts.template = val;
+      i += step;
+    } else if (arg === "--conversation-id" || arg.startsWith("--conversation-id=")) {
+      const { val, step } = takeValue(arg, i);
+      opts.conversationId = val;
+      i += step;
+    } else if (
+      arg === "--lang" ||
+      arg === "-l" ||
+      arg.startsWith("--lang=") ||
+      arg.startsWith("-l=")
+    ) {
+      const { val, step } = takeValue(arg, i);
+      opts.lang = val;
+      i += step;
+    } else if (arg === "--seamless") {
+      opts.seamless = true;
+    } else if (arg === "--no-seamless") {
+      opts.seamless = false;
+    } else if (arg === "--archive-previous") {
+      opts.archivePrevious = true;
+    } else if (arg === "--no-archive-previous") {
+      opts.archivePrevious = false;
     } else if (arg === "--resolve-prompt") {
       opts.resolvePrompt = true;
     } else if (arg === "--dry-run") {
@@ -181,23 +267,70 @@ function normalizeBaseUrl(addr) {
 }
 
 async function callConversationService(baseUrl, csrfToken, method, body) {
-  const url = `${baseUrl}/product.v1.ConversationService/${method}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Connect-Protocol-Version": "1",
-      "x-antigravity-csrf-token": csrfToken,
-    },
-    body: JSON.stringify(body),
+  const targetUrl = new URL(`${baseUrl}/product.v1.ConversationService/${method}`);
+  const payload = JSON.stringify(body);
+  const transport = targetUrl.protocol === "https:" ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = transport.request(
+      {
+        hostname: targetUrl.hostname,
+        port: targetUrl.port,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+          "x-antigravity-csrf-token": csrfToken,
+          "Content-Length": Buffer.byteLength(payload),
+        },
+        timeout: 15000,
+        rejectUnauthorized: false,
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          text += chunk;
+        });
+        res.on("end", () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            const err = new Error(`${method} failed: HTTP ${res.statusCode} ${text}`);
+            err.status = res.statusCode;
+            reject(err);
+            return;
+          }
+          try {
+            resolve(text ? JSON.parse(text) : {});
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error(`${method} failed: request timeout`)));
+    req.on("error", reject);
+    req.end(payload);
   });
-  const text = await res.text();
-  if (!res.ok) {
-    const err = new Error(`${method} failed: HTTP ${res.status} ${text}`);
-    err.status = res.status;
-    throw err;
+}
+
+export async function archivePreviousConversation({
+  baseUrl,
+  csrfToken,
+  conversationId,
+  callRpc = callConversationService,
+}) {
+  if (!conversationId) {
+    return { archived: false, error: "Missing conversationId" };
   }
-  return text ? JSON.parse(text) : {};
+  try {
+    await callRpc(baseUrl, csrfToken, "UpdateConversation", {
+      conversationId,
+      annotations: { archived: true },
+    });
+    return { archived: true };
+  } catch (err) {
+    return { archived: false, error: err?.message || String(err) };
+  }
 }
 
 function readJsonSafe(filePath, fallback) {
@@ -276,6 +409,41 @@ function runDryRun() {
   assert.ok(samplePromptZh.includes("handoff_search"));
   assert.ok(samplePromptZh.includes("原生压缩警示"));
 
+  const seamlessPromptEn = buildHandoffPrompt({
+    origTitle: "Demo Project",
+    currentId: "11111111-1111-1111-1111-111111111111",
+    absSummaryPath: "/tmp/handoff_summary.md",
+    summaryContent: "# Seamless Working Memory\nTest body",
+    transcriptPath: "/tmp/transcript.jsonl",
+    fullTranscriptPath: "/tmp/transcript_full.jsonl",
+    fullExists: true,
+    compacted: true,
+    seamlessMode: true,
+    templateId: "codex-seamless",
+    language: "en",
+  });
+  assert.ok(seamlessPromptEn.includes("AUTO_HANDOFF_SEAMLESS"));
+  assert.ok(seamlessPromptEn.includes("handoff_search_chain"));
+  assert.ok(!seamlessPromptEn.includes("> [!NOTE]"));
+  assert.ok(!/[\u4e00-\u9fff]/.test(seamlessPromptEn));
+
+  const seamlessPromptZh = buildHandoffPrompt({
+    origTitle: "测试项目",
+    currentId: "11111111-1111-1111-1111-111111111111",
+    absSummaryPath: "/tmp/handoff_summary.md",
+    summaryContent: "# 无感续跑工作记忆卡片\n测试内容",
+    transcriptPath: "/tmp/transcript.jsonl",
+    fullTranscriptPath: "/tmp/transcript_full.jsonl",
+    fullExists: true,
+    compacted: true,
+    seamlessMode: true,
+    templateId: "codex-seamless",
+    language: "zh",
+  });
+  assert.ok(seamlessPromptZh.includes("AUTO_HANDOFF_SEAMLESS"));
+  assert.ok(seamlessPromptZh.includes("handoff_search_chain"));
+  assert.ok(!seamlessPromptZh.includes("> [!NOTE]"));
+
   console.log(
     JSON.stringify({
       ok: true,
@@ -292,6 +460,26 @@ function runDryRun() {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (opts.help) {
+    console.log(`Antigravity Auto Handoff Runner
+
+Usage:
+  node scripts/handoff.mjs --summary-file <path> [options]
+
+Options:
+  --summary-file <path>         Path to handoff_summary.md (required unless --resolve-prompt or --dry-run)
+  --digest-file <path>          Optional explicit episode digest file path
+  --conversation-id <uuid>      Target conversation ID (falls back to ANTIGRAVITY_CONVERSATION_ID / CONVERSATION_ID)
+  --template, -t <name|id>      Override summary template
+  --model <model_id>            Override model ID for the continuation conversation
+  --lang, -l <en|zh>            Override output/title language
+  --seamless / --no-seamless    Force or disable Codex-style seamless continuation mode
+  --archive-previous / --no-archive-previous  Archive or keep the previous conversation after handoff
+  --resolve-prompt              Print the effective prompt template as JSON and exit
+  --dry-run                     Run self-checks without network or filesystem writes
+  --help, -h                    Show this help message`);
+    return;
+  }
   if (opts.dryRun) {
     runDryRun();
     return;
@@ -299,8 +487,17 @@ async function main() {
 
   const config = readConfig();
   const effectiveLang = normalizeLanguage(opts.lang || config.language);
+  const effectiveSeamless =
+    opts.seamless !== null ? opts.seamless : Boolean(config.seamlessMode);
+  const effectiveArchivePrevious =
+    opts.archivePrevious !== null
+      ? opts.archivePrevious
+      : Boolean(config.autoArchivePrevious);
   const envConvId = String(
-    opts.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || ""
+    opts.conversationId ||
+      process.env.ANTIGRAVITY_CONVERSATION_ID ||
+      process.env.CONVERSATION_ID ||
+      ""
   ).trim();
 
   if (opts.resolvePrompt) {
@@ -308,12 +505,14 @@ async function main() {
       conversationId: envConvId,
       templateQuery: opts.template,
       language: effectiveLang,
+      seamlessMode: effectiveSeamless,
     });
     console.log(
       JSON.stringify(
         {
           ok: true,
           language: effectiveLang,
+          seamlessMode: effectiveSeamless,
           id: info.id,
           name: info.name,
           description: info.description,
@@ -369,13 +568,16 @@ async function main() {
     throw new Error("ANTIGRAVITY_CSRF_TOKEN is not set");
   }
   if (!currentId) {
-    throw new Error("ANTIGRAVITY_CONVERSATION_ID is not set");
+    throw new Error(
+      "ANTIGRAVITY_CONVERSATION_ID (or CONVERSATION_ID / --conversation-id) is not set"
+    );
   }
 
   const activePrompt = getActivePromptInfo({
     conversationId: currentId,
     templateQuery: opts.template,
     language: effectiveLang,
+    seamlessMode: effectiveSeamless,
   });
   const report = await generateContextReport({ conversationId: currentId });
   const getResp = await callConversationService(
@@ -454,6 +656,8 @@ async function main() {
     compacted: Boolean(report?.compacted),
     templateName: activePrompt.name,
     templateScope: activePrompt.scope,
+    seamlessMode: effectiveSeamless,
+    templateId: activePrompt.id,
     language: effectiveLang,
   });
 
@@ -547,11 +751,23 @@ async function main() {
     // Index warm-up is best-effort
   }
 
+  let previousArchived = false;
+  if (effectiveArchivePrevious) {
+    previousArchived = await archivePreviousConversation({
+      baseUrl,
+      csrfToken,
+      conversationId: currentId,
+    });
+  }
+
   console.log(
     JSON.stringify({
       ok: true,
       language: effectiveLang,
       mode: config.mode,
+      seamlessMode: effectiveSeamless,
+      autoArchivePrevious: effectiveArchivePrevious,
+      previousArchived,
       oldConversationId: currentId,
       newConversationId,
       originalTitle: origTitle,
@@ -572,12 +788,7 @@ async function main() {
   );
 }
 
-const isEntry =
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
-    path.resolve(process.argv[1]).toLowerCase();
-
-if (isEntry) {
+if (isMainEntry(import.meta.url)) {
   main().catch((err) => {
     console.error(err?.message || String(err));
     process.exit(1);

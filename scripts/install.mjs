@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeLanguage } from "../lib/config.mjs";
 import { syncStaticLocaleFiles } from "../lib/i18n.mjs";
+import { isMainEntry } from "../lib/paths.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ROOT = path.resolve(__dirname, "..");
@@ -31,10 +32,25 @@ const COPY_DIRS = [
   "skills",
 ];
 
+function pathExistsOrSymlink(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolvePluginTargetDir(argv = process.argv.slice(2), env = process.env) {
-  const customIdx = argv.indexOf("--target");
-  if (customIdx >= 0 && argv[customIdx + 1]) {
-    return path.resolve(argv[customIdx + 1]);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--target" && i + 1 < argv.length) {
+      return path.resolve(argv[i + 1]);
+    }
+    if (arg.startsWith("--target=")) {
+      const val = arg.slice(9).trim();
+      if (val) return path.resolve(val);
+    }
   }
   const isWorkspace = argv.includes("--workspace") || argv.includes("-w");
   if (isWorkspace) {
@@ -68,7 +84,7 @@ export function installPlugin({
   lang = "",
 }) {
   if (uninstall) {
-    const existed = fs.existsSync(targetDir);
+    const existed = pathExistsOrSymlink(targetDir);
     if (!dryRun && existed) {
       fs.rmSync(targetDir, { recursive: true, force: true });
     }
@@ -95,7 +111,7 @@ export function installPlugin({
   if (link) {
     if (!dryRun) {
       fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-      if (fs.existsSync(targetDir)) {
+      if (pathExistsOrSymlink(targetDir)) {
         fs.rmSync(targetDir, { recursive: true, force: true });
       }
       const linkType = process.platform === "win32" ? "junction" : "dir";
@@ -106,6 +122,13 @@ export function installPlugin({
 
   const copied = [];
   if (!dryRun) {
+    try {
+      if (fs.lstatSync(targetDir).isSymbolicLink()) {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Does not exist yet
+    }
     fs.mkdirSync(targetDir, { recursive: true });
   }
 
@@ -232,11 +255,6 @@ Options:
   console.log(JSON.stringify({ ok: true, ...res }, null, 2));
 }
 
-const isEntry =
-  process.argv[1] &&
-  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() ===
-    path.resolve(process.argv[1]).toLowerCase();
-
-if (isEntry) {
+if (isMainEntry(import.meta.url)) {
   main();
 }
