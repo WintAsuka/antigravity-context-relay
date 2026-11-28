@@ -755,3 +755,74 @@ details.subagent-chains[open] summary {
   padding: 0 6px;
   white-space: nowrap;
 }
+.tel-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  position: relative;
+}
+.tel-info-tip {
+  width: 14px;
+  height: 14px;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-style: italic;
+  border: 1px solid var(--line);
+  color: var(--dim);
+  border-radius: 999px;
+  cursor: help;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color .15s, border-color .15s;
+}
+.tel-info-tip:hover,
+.tel-info-tip:focus,
+.tel-info-tip:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  outline: none;
+}
+.tel-popover {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  width: 245px;
+  z-index: 30;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .38);
+  font-size: 11px;
+  line-height: 1.45;
+  font-style: normal;
+  font-weight: 400;
+  text-align: left;
+  white-space: normal;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: opacity .14s ease;
+}
+.tel-popover code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: var(--c-ok);
+  background: var(--surface-2);
+  padding: 2px 5px;
+  border-radius: 4px;
+  word-break: break-word;
+}
+.tel-info-tip:hover .tel-popover,
+.tel-info-tip:focus .tel-popover,
+.tel-info-tip:focus-visible .tel-popover {
+  opacity: 1;
+  visibility: visible;
+}

@@ -239,7 +239,18 @@
       latest && latest.tps !== null && latest.tps !== undefined && latest.tps > 0
         ? `${latest.tps >= 100 ? Math.round(latest.tps) : Number(latest.tps).toFixed(1)} tok/s`
         : '—';
-    const ttftText = latest ? t('monitor.telTtft', { val: fmtLatency(latest.ttft_ms) }) : '—';
+    const avgTpsNum =
+      totals && totals.avg_tps !== null && totals.avg_tps !== undefined && totals.avg_tps > 0
+        ? totals.avg_tps
+        : null;
+    const avgStr = avgTpsNum !== null
+      ? (avgTpsNum >= 100 ? String(Math.round(avgTpsNum)) : Number(avgTpsNum).toFixed(1))
+      : '';
+    const ttftText = latest
+      ? (avgTpsNum !== null && (totals.turns || 0) > 1
+          ? t('monitor.telTtftAvg', { val: fmtLatency(latest.ttft_ms), avg: avgStr })
+          : t('monitor.telTtft', { val: fmtLatency(latest.ttft_ms) }))
+      : '—';
     const warmRemMs = computeWarmRemainingMs(warm);
     const warmText = warmRemMs > 0
       ? t('monitor.telWarm', { time: fmtDurationCompact(warmRemMs) })
@@ -279,7 +290,10 @@
       <div class="telemetry-card" aria-label="${esc(t('monitor.telTitle'))}">
         <div class="tel-cell">
           <div class="tel-head">
-            <span class="tel-label">${esc(t('monitor.telCacheLabel'))}</span>
+            <span class="tel-label-wrap">
+              <span class="tel-label">${esc(t('monitor.telCacheLabel'))}</span>
+              <span class="tel-info-tip" tabindex="0" aria-label="${esc(t('monitor.telCacheInfoLabel'))}">i<span class="tel-popover" role="tooltip"><code>${esc(t('monitor.telCacheFormulaCode'))}</code><span>${esc(t('monitor.telCacheFormulaNote'))}</span></span></span>
+            </span>
             <span class="tel-val num ${hitCls}">${esc(hitPctStr)}</span>
           </div>
           <div class="tel-trend" aria-hidden="true">${barsHtml}</div>
@@ -288,7 +302,7 @@
         <div class="tel-cell">
           <div class="tel-head">
             <span class="tel-label">${esc(t('monitor.telSpeedLabel'))}</span>
-            <span id="tel-warm-badge" class="${warmCls}" data-last-ms="${Number.isFinite(warmLastMs) ? warmLastMs : 0}" data-ttl-ms="${warmTtlMs}">${esc(warmText)}</span>
+            <span id="tel-warm-badge" class="${warmCls}" title="${esc(t('monitor.telWarmTooltip'))}" data-last-ms="${Number.isFinite(warmLastMs) ? warmLastMs : 0}" data-ttl-ms="${warmTtlMs}">${esc(warmText)}</span>
           </div>
           <div class="tel-main-line num">${esc(tpsText)}</div>
           <div class="tel-sub num">${esc(ttftText)}</div>
