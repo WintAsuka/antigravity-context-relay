@@ -18,7 +18,7 @@
 Antigravity Context Relay is a **pure-local, zero-dependency** context monitor, dual-watermark handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop, `antigravity-ide`, and CLI `antigravity-cli`) that keeps **2M–3M+ cumulative token** autonomous workflows on track across clean `<Title> (Part 2)` → `(Part 3)` continuation chains.
 
 <p align="center">
-  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 4-Stage Workflow Demo" width="640">
+  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 4-Stage Workflow Demo" width="440">
 </p>
 
 ## Side Panel Preview

@@ -638,7 +638,7 @@ export async function testMcpSearchSliceAndChain() {
     else process.env.CONTEXT_RELAY_DATA_DIR = prevCrDataDir;
     if (prevDataDir === undefined) delete process.env.AUTO_HANDOFF_DATA_DIR;
     else process.env.AUTO_HANDOFF_DATA_DIR = prevDataDir;
-    fs.rmSync(fakeGemini, { recursive: true, force: true });
+    fs.rmSync(fakeGemini, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -970,6 +970,6 @@ export async function testHistoryIndexV2AndSeamlessLineage() {
       }
     );
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }

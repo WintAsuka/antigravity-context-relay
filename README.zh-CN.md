@@ -18,7 +18,7 @@
 Antigravity Context Relay 是一款面向 **Google Antigravity**（桌面端、`antigravity-ide` 与 CLI `antigravity-cli`）的**纯本地、零外部依赖**上下文监控、双水位自动交接、多模板管理与历史切片检索插件，把累计 **2M–3M+ tokens** 的长程任务拆解为可预览、可接力、不丢约束的干净会话链（`<原标题> (续1)` → `(续2)` → …）。
 
 <p align="center">
-  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 四阶段工作流演示" width="640">
+  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 四阶段工作流演示" width="440">
 </p>
 
 ## 侧边栏界面预览
