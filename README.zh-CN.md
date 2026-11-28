@@ -11,15 +11,10 @@
 
 **让 Antigravity 长程任务彻底告别中途黑盒压缩失忆、丢失早期硬约束，以及 Prefix Cache 被当场击穿的死循环。**
 
-> **与 Context Mode 的定位分工：**
-> - **Context Mode** = **会话内节流**（在工具输出层拦截巨型日志与文件转储，延缓单会话膨胀）
-> - **Context Relay** = **跨会话无损接力**（抢在原生压缩失忆前主动换代 + 实时监控缓存命中率与配额 + FTS5 全链精准回查）
+> **作者推荐用法：**
+> 在当前默认 **512k 自动压缩** 的 Antigravity 中，建议开启 **自动续接（`continue`）**，将触发区间设为 **80%–90%**（抢在原生黑盒压缩前主动触发可控交接），开启 **Codex 风格无感续跑模板（`codex-seamless`）**，并推荐搭配 **Context Mode** + **派发子智能体承担具体执行工作**，让主会话专注规划与验收，稳稳跑通数百万 token 的长程任务链。
 
-Antigravity Context Relay 是一款面向 **Google Antigravity**（桌面端、`antigravity-ide` 与 CLI `antigravity-cli`）的**纯本地、零外部依赖**上下文监控、双水位自动交接、多模板管理与历史切片检索插件，把累计 **2M–3M+ tokens** 的长程任务拆解为可预览、可接力、不丢约束的干净会话链（`<原标题> (续1)` → `(续2)` → …）。
-
-<p align="center">
-  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 四阶段工作流演示" width="440">
-</p>
+Antigravity Context Relay 是一款面向 **Google Antigravity**（桌面端、`antigravity-ide` 与 CLI `antigravity-cli`）的**纯本地**上下文实时监控、可控双水位自动交接、自定义总结模板管理与历史切片检索插件，把累计 **2M–3M+ tokens** 的长程任务拆解为可预览、可接力、不丢约束的干净会话链（`<原标题> (续1)` → `(续2)` → …）。
 
 ## 侧边栏界面预览
 
@@ -29,10 +24,65 @@ Antigravity Context Relay 是一款面向 **Google Antigravity**（桌面端、`
     <th align="center">交接链谱系与 FTS5 历史检索</th>
   </tr>
   <tr>
-    <td align="center"><img src="assets/screenshot-monitor.png" alt="Context Relay 上下文监控侧边栏" width="380"></td>
+    <td align="center"><img src="assets/screenshot-monitor.png" alt="Context Relay 上下文监控侧边栏 (Gemini 4 Neon)" width="380"></td>
     <td align="center"><img src="assets/screenshot-history.png" alt="Context Relay 历史链与 FTS5 检索侧边栏" width="380"></td>
   </tr>
+  <tr>
+    <th align="center">交接设置与 3 档快捷场景预设</th>
+    <th align="center">自定义总结模板与链式继承</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshot-settings.png" alt="Context Relay 交接设置与场景预设侧边栏" width="380"></td>
+    <td align="center"><img src="assets/screenshot-templates.png" alt="Context Relay 总结模板编辑侧边栏" width="380"></td>
+  </tr>
 </table>
+
+## 安装
+
+### 方式一：下载 GitHub Release 压缩包安装（免装 Git）
+
+1. 前往 [GitHub Releases](https://github.com/WintAsuka/antigravity-context-relay/releases) 下载并解压最新版本的 `.zip` / `.tar.gz` 发布包。
+2. 在解压后的目录打开终端执行：
+
+```bash
+# 安装中文版到 ~/.gemini/config/plugins/context-relay（桌面端推荐；自动无损迁移旧版配置、状态与用户模板）
+node scripts/install.mjs --lang zh
+
+# 或使用默认纯英文安装
+node scripts/install.mjs
+```
+
+### 方式二：源码克隆安装（`git clone`）
+
+```bash
+git clone https://github.com/WintAsuka/antigravity-context-relay.git
+cd antigravity-context-relay
+
+# 安装中文版（或去掉 --lang zh 安装纯英文版）
+node scripts/install.mjs --lang zh
+```
+
+常用安装参数：
+- `--lang en|zh`：指定初始语言（仓库默认 `"en"`，中文环境推荐 `--lang zh`）。
+- `--link`：使用符号链接方式安装（适合 Unix 本地调试）。
+- `--uninstall`：干净卸载 `~/.gemini/config/plugins/context-relay` 中的插件文件，同时保留 `~/.gemini/context-relay/` 下的个人配置与历史链数据。
+
+> [!NOTE]
+> Windows 下 Antigravity 桌面端的 Go 插件扫描器可能会跳过 `--link` 创建的目录联接（Junction），Windows 桌面端请使用默认的复制安装模式（`node scripts/install.mjs --lang zh`）。
+
+### 方式三：Antigravity CLI 安装（`agy`）
+
+```bash
+agy plugin install https://github.com/WintAsuka/antigravity-context-relay
+```
+
+安装前后均可运行离线自检与清单严格校验：
+
+```bash
+node scripts/doctor.mjs --strict
+```
+
+重启 Antigravity 桌面端，在 Customizations 中开启 **Context Relay**，即可在右侧面板（`AUX_PANE`）打开 **Context Relay**。
 
 ## 为什么用 Context Relay（与原生压缩对比）
 
@@ -72,43 +122,6 @@ Antigravity Context Relay 是一款面向 **Google Antigravity**（桌面端、`
 
 - **桌面端**：**Context Mode**（从源头截断单会话内的巨型工具输出） + **Context Relay**（实时监控预算与缓存命中率 + 抢在原生压缩失忆前跨会话无损交接）。
 - **CLI 端（`agy`）**：调整好阈值后可与 **billion-context**（`bili antigravity`）搭配，先做会话内增量压缩，压久变杂后再由 Context Relay 跨会话换代。
-
-## 安装
-
-### 主推与已验证安装方式（源码安装）
-
-```bash
-git clone https://github.com/WintAsuka/antigravity-context-relay.git
-cd antigravity-context-relay
-
-# 安装中文版到 ~/.gemini/config/plugins/context-relay（桌面端推荐；自动无损迁移旧版配置、状态与用户模板）
-node scripts/install.mjs --lang zh
-
-# 或使用默认纯英文安装
-node scripts/install.mjs
-```
-
-常用安装参数：
-- `--lang en|zh`：指定初始语言（仓库默认 `"en"`，中文环境推荐 `--lang zh`）。
-- `--link`：使用符号链接方式安装（适合 Unix 本地调试）。
-- `--uninstall`：干净卸载 `~/.gemini/config/plugins/context-relay` 中的插件文件，同时保留 `~/.gemini/context-relay/` 下的个人配置与历史链数据。
-
-> [!NOTE]
-> Windows 下 Antigravity 桌面端的 Go 插件扫描器可能会跳过 `--link` 创建的目录联接（Junction），Windows 桌面端请使用默认的复制安装模式（`node scripts/install.mjs --lang zh`）。
-
-### 备选 CLI 安装（`agy`）
-
-```bash
-agy plugin install https://github.com/WintAsuka/antigravity-context-relay
-```
-
-安装前后均可运行离线自检与清单严格校验：
-
-```bash
-node scripts/doctor.mjs --strict
-```
-
-重启 Antigravity 桌面端，在 Customizations 中开启 **Context Relay**，即可在右侧面板（`AUX_PANE`）打开 **Context Relay**。
 
 ## 核心配置（`~/.gemini/context-relay/config.json`）
 

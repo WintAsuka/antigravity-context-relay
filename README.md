@@ -11,28 +11,78 @@
 
 **Stop Antigravity long runs from getting wiped mid-task by opaque native compaction, forgetting early constraints, and busting your prefix cache.**
 
-> **Where Context Relay fits:**
-> - **Context Mode** = *In-session throttling* (stops single-session bloat at the tool output layer)
-> - **Context Relay** = *Cross-session lossless continuation* (prevents compaction amnesia + tracks live cache/quota telemetry + enables FTS5 recall across every generation)
+> **Author's Recommended Workflow:**
+> On current Antigravity builds (512k native auto-compaction budget), enable **Auto-continue (`continue`)**, set the trigger zone to **80%–90%** to force a clean handoff before native compaction fires, turn on the **Codex-style seamless template (`codex-seamless`)**, and pair with **Context Mode** while delegating heavy execution work to **subagents** so your main thread stays focused across multi-million-token tasks.
 
-Antigravity Context Relay is a **pure-local, zero-dependency** context monitor, dual-watermark handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop, `antigravity-ide`, and CLI `antigravity-cli`) that keeps **2M–3M+ cumulative token** autonomous workflows on track across clean `<Title> (Part 2)` → `(Part 3)` continuation chains.
-
-<p align="center">
-  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 4-Stage Workflow Demo" width="440">
-</p>
+Antigravity Context Relay is a **pure-local** context monitor, customizable dual-watermark handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop, `antigravity-ide`, and CLI `antigravity-cli`) that keeps **2M–3M+ cumulative token** workflows on track across clean `<Title> (Part 2)` → `(Part 3)` continuation chains.
 
 ## Side Panel Preview
 
 <table>
   <tr>
     <th align="center">Context Monitor &amp; Dual Watermark</th>
-    <th align="center">Chain History &amp; FTS5 Search</th>
+    <th align="center">Chain History &amp; FTS5 Recall</th>
   </tr>
   <tr>
-    <td align="center"><img src="assets/screenshot-monitor.png" alt="Context Relay Monitor Side Panel" width="380"></td>
+    <td align="center"><img src="assets/screenshot-monitor.png" alt="Context Relay Monitor Side Panel (Gemini 4 Neon)" width="380"></td>
     <td align="center"><img src="assets/screenshot-history.png" alt="Context Relay Chain History and FTS5 Search Side Panel" width="380"></td>
   </tr>
+  <tr>
+    <th align="center">Settings &amp; 3 One-Click Scenario Presets</th>
+    <th align="center">Prompt Templates &amp; Chain Inheritance</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/screenshot-settings.png" alt="Context Relay Settings and Scenario Presets Side Panel" width="380"></td>
+    <td align="center"><img src="assets/screenshot-templates.png" alt="Context Relay Prompt Templates Editor Side Panel" width="380"></td>
+  </tr>
 </table>
+
+## Installation
+
+### Option 1: From GitHub Release Archive (No Git Required)
+
+1. Download and extract the latest `.zip` / `.tar.gz` archive from [GitHub Releases](https://github.com/WintAsuka/antigravity-context-relay/releases).
+2. Open a terminal inside the extracted folder and run:
+
+```bash
+# Install English edition into ~/.gemini/config/plugins/context-relay
+node scripts/install.mjs
+
+# Or install Chinese edition (UI, rules, skills, prompt templates, and (续N) naming)
+node scripts/install.mjs --lang zh
+```
+
+### Option 2: From Source (`git clone`)
+
+```bash
+git clone https://github.com/WintAsuka/antigravity-context-relay.git
+cd antigravity-context-relay
+
+# Install English edition (default) or add --lang zh for Chinese
+node scripts/install.mjs
+```
+
+Useful installer flags:
+- `--lang en|zh`: Select initial language (`en` by default).
+- `--link`: Create a Unix symlink instead of copying files (for local development).
+- `--uninstall`: Cleanly remove the installed plugin from `~/.gemini/config/plugins/context-relay` while keeping your `~/.gemini/context-relay/` history and config intact.
+
+> [!NOTE]
+> On Windows, Antigravity Desktop's Go plugin scanner may skip directory junctions created by `--link`. Use the default copy install (`node scripts/install.mjs`) for Windows Desktop.
+
+### Option 3: Antigravity CLI (`agy`)
+
+```bash
+agy plugin install https://github.com/WintAsuka/antigravity-context-relay
+```
+
+To verify plugin manifests and runtime health offline before or after installation:
+
+```bash
+node scripts/doctor.mjs --strict
+```
+
+Restart Antigravity Desktop, enable **Context Relay** in Customizations, and open **Context Relay** in the right side pane (`AUX_PANE`).
 
 ## Why Context Relay (vs. Native Compaction)
 
@@ -72,43 +122,6 @@ Antigravity Context Relay is a **pure-local, zero-dependency** context monitor, 
 
 - **Antigravity Desktop**: Combine **Context Mode** (stops huge command/file dumps in-session) + **Context Relay** (monitors real token budgets, cache hit rate, and hands off cleanly before native compaction amnesia).
 - **Antigravity CLI (`agy`)**: Can also be paired with **billion-context** (`bili antigravity`) for in-session incremental pruning, using Context Relay as the outer cross-session handoff layer.
-
-## Installation
-
-### Primary Verified Method (From Source)
-
-```bash
-git clone https://github.com/WintAsuka/antigravity-context-relay.git
-cd antigravity-context-relay
-
-# Install pure English edition into ~/.gemini/config/plugins/context-relay
-node scripts/install.mjs
-
-# Or install Chinese edition (UI, rules, skills, prompt templates, and (续N) naming)
-node scripts/install.mjs --lang zh
-```
-
-Useful installer flags:
-- `--lang en|zh`: Select initial language (`en` by default).
-- `--link`: Create a Unix symlink instead of copying files (for local development).
-- `--uninstall`: Cleanly remove the installed plugin from `~/.gemini/config/plugins/context-relay` while keeping your `~/.gemini/context-relay/` history and config intact.
-
-> [!NOTE]
-> On Windows, Antigravity Desktop's Go plugin scanner may skip directory junctions created by `--link`. Use the default copy install (`node scripts/install.mjs`) for Windows Desktop.
-
-### Alternative CLI Install (`agy`)
-
-```bash
-agy plugin install https://github.com/WintAsuka/antigravity-context-relay
-```
-
-To verify plugin manifests and runtime health offline before or after installation:
-
-```bash
-node scripts/doctor.mjs --strict
-```
-
-Restart Antigravity Desktop, enable **Context Relay** in Customizations, and open **Context Relay** in the right side pane (`AUX_PANE`).
 
 ## Configuration (`~/.gemini/context-relay/config.json`)
 

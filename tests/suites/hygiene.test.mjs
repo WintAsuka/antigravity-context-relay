@@ -96,6 +96,8 @@ export async function testStaticHygieneAndSyntax() {
     ".gitattributes",
     "assets/screenshot-monitor.png",
     "assets/screenshot-history.png",
+    "assets/screenshot-settings.png",
+    "assets/screenshot-templates.png",
   ]) {
     const full = path.join(ROOT, rel);
     assert.equal(fs.existsSync(full), true, `Missing required file: ${rel}`);
