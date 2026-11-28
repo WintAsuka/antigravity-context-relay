@@ -6,7 +6,8 @@ import vm from "node:vm";
 
 import { getBuiltinPresets, getApiErrorMessages } from "../../lib/i18n.mjs";
 import { renderSidecarHtml } from "../../sidecars/handoff/handlers.mjs";
-import { ROOT } from "../helpers.mjs";
+import { validatePluginStrict } from "../../scripts/doctor.mjs";
+import { ROOT, makeTempDir, runSubprocess } from "../helpers.mjs";
 
 export async function testStaticHygieneAndSyntax() {
   const jsonFiles = [
@@ -236,6 +237,7 @@ export async function testStaticHygieneAndSyntax() {
     "scripts/subagent-relay.mjs",
     "scripts/install.mjs",
     "scripts/sync-locales.mjs",
+    "scripts/doctor.mjs",
     "sidecars/handoff/main.mjs",
     "sidecars/handoff/handlers.mjs",
     "sidecars/handoff/ui/state.js",
@@ -289,5 +291,32 @@ export async function testStaticHygieneAndSyntax() {
         }
       }
     }
+  }
+
+  // Strict offline plugin validation & doctor CLI check against isolated temp gemini dir
+  const strictRes = validatePluginStrict(ROOT);
+  assert.equal(strictRes.ok, true, `validatePluginStrict failed: ${strictRes.errors.join("; ")}`);
+
+  const docGeminiDir = makeTempDir("ah-doctor-");
+  try {
+    const docRes = await runSubprocess(path.join(ROOT, "scripts", "doctor.mjs"), {
+      args: ["--strict", "--json"],
+      env: {
+        ANTIGRAVITY_GEMINI_DIR: docGeminiDir,
+        CONTEXT_RELAY_DATA_DIR: undefined,
+        AUTO_HANDOFF_DATA_DIR: undefined,
+      },
+    });
+    assert.equal(docRes.code, 0, docRes.stderr);
+    const parsedDoc = JSON.parse(docRes.stdout);
+    assert.equal(parsedDoc.ok, true);
+    assert.equal(parsedDoc.strict, true);
+    assert.equal(parsedDoc.validation.ok, true);
+    if (process.platform === "win32" || parsedDoc.hostApps.geminiDir.startsWith("~")) {
+      assert.ok(parsedDoc.hostApps.geminiDir.includes("~"));
+      assert.ok(parsedDoc.userState.dir.includes("~"));
+    }
+  } finally {
+    fs.rmSync(docGeminiDir, { recursive: true, force: true });
   }
 }

@@ -555,6 +555,12 @@ export async function testSidecarHandlers() {
         assert.ok(homeRes.contentType.includes("text/html"));
         assert.ok(homeRes.body.includes("window.__AUTO_HANDOFF_I18N__"));
         assert.ok(homeRes.body.includes('id="cfg-subagent-mode"'));
+        assert.ok(homeRes.body.includes('id="cfg-preset-observer"'));
+        assert.ok(homeRes.body.includes('id="cfg-preset-seamless"'));
+        assert.ok(homeRes.body.includes('id="cfg-preset-archive"'));
+        assert.ok(homeRes.body.includes('data-preset="observer"'));
+        assert.ok(homeRes.body.includes('data-preset="seamless"'));
+        assert.ok(homeRes.body.includes('data-preset="archive"'));
         assert.ok(homeRes.body.includes("telemetryCard"));
         for (const m of homeRes.body.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
           if (m[1].trim()) {

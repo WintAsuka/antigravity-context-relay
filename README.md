@@ -1,12 +1,27 @@
 # Antigravity Context Relay
 
+<p align="left">
+  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/Docs-EN%20%7C%20%E4%B8%AD%E6%96%87-blue" alt="EN / 中文"></a>
+  <img src="https://img.shields.io/badge/Node-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node >= 20">
+  <img src="https://img.shields.io/badge/Dependencies-Zero-4c8df6" alt="Zero Dependencies">
+  <img src="https://img.shields.io/badge/License-MIT-81c995" alt="MIT License">
+</p>
+
 [中文文档](README.zh-CN.md)
 
-A **standalone, zero-dependency** context monitor, dynamic auto-handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop, `antigravity-ide`, and CLI `antigravity-cli`).
+**Stop Antigravity long runs from getting wiped mid-task by opaque native compaction, forgetting early constraints, and busting your prefix cache.**
 
-**Project Goal**: Make **long-running autonomous task execution** in Antigravity reliable across **multi-million-token workflows (2M–3M+ cumulative tokens)**. Instead of letting Antigravity's opaque native compaction overwrite earlier context mid-run and derail multi-phase work, **Context Relay** turns long tasks into a clean, inspectable chain of continuation sessions (`<Title> (Part 2)` → `(Part 3)` → … in English, or `<Title> (续1)` → `(续2)` → … in Chinese) so unattended runs stay on track.
+> **Where Context Relay fits:**
+> - **Context Mode** = *In-session throttling* (stops single-session bloat at the tool output layer)
+> - **Context Relay** = *Cross-session lossless continuation* (prevents compaction amnesia + tracks live cache/quota telemetry + enables FTS5 recall across every generation)
 
-## Preview
+Antigravity Context Relay is a **pure-local, zero-dependency** context monitor, dual-watermark handoff controller, multi-template prompt manager, and transcript search/slice MCP plugin for **Google Antigravity** (Desktop, `antigravity-ide`, and CLI `antigravity-cli`) that keeps **2M–3M+ cumulative token** autonomous workflows on track across clean `<Title> (Part 2)` → `(Part 3)` continuation chains.
+
+<p align="center">
+  <img src="assets/demo-relay.gif" alt="Antigravity Context Relay 4-Stage Workflow Demo" width="640">
+</p>
+
+## Side Panel Preview
 
 <table>
   <tr>
@@ -23,106 +38,153 @@ A **standalone, zero-dependency** context monitor, dynamic auto-handoff controll
 
 | Dimension | Antigravity Native Compaction | Antigravity Context Relay |
 |---|---|---|
-| **Handoff Threshold** | Hard-coded policy caps per model profile (often 128K / 256K / 512K) that frequently ignore custom overrides. | Fully user-controlled **Soft Advisory → Hard Takeover** zones (e.g. `80% – 90%`) or single-point caps via side panel or `config.json`: `%` of `request_budget_tokens`, `%` of native window, fixed token range, and per-model overrides (`modelOverrides`). |
-| **Summary Prompt Freedom** | Locked internal prompt templates (some profiles delegate summarization to smaller models or inject self-limiting `RESUME RULES` telling the agent not to re-read files or run `git diff`). | 5 built-in scenario presets (including `codex-seamless`) + unlimited custom templates stored in `~/.gemini/context-relay/prompts/`, editable in the side panel, selectable via `/handoff <template>`, and inherited across `(Part N)` / `(续N)` chains. |
-| **History & Lineage Protection** | Evicts raw tool outputs from active history; repeated compactions cause `summary(summary)` drift until early segments are effectively lost. | Never mutates raw transcripts. Persists full lineage in `~/.gemini/context-relay/chains.json` and exposes `handoff_timeline` / `handoff_list_chain` / `handoff_search_chain` / `handoff_search` / `handoff_slice` MCP tools (with a `PreToolUse` full-read guard) for lossless on-demand recall. |
-| **Prefix Cache & Cost Behavior** | Rewrites earlier prompt history in-place mid-session, immediately invalidating prefix caches (`cache_read_tokens → 0`) and often triggering redundant full-file re-reads. | Keeps prefix append-only and cache-stable throughout each generation; cleanly rolls over at your chosen sweet-spot watermark with exact file/line maps so the next generation avoids blind re-read thrashing. |
-| **Long-Horizon Relay** | Can stall mid-loop or drift off constraints after repeated inline checkpoints. | Automatically pauses mid-task (`PreInvocation`) or at turn end (`Stop`), writes an anchored summary, spawns `<Title> (Part N)` (or `(续N)` in Chinese mode) inheriting title/model/project/permissions, and dispatches the continuation prompt immediately. |
+| **Handoff Threshold** | Hard-coded policy caps per model profile (often 128K / 256K / 512K) that frequently ignore custom overrides. | Fully user-controlled **Soft Advisory → Hard Takeover** zones (default `80% – 90%`) or single-point caps via side panel or `config.json`: `%` of `request_budget_tokens`, `%` of native window, fixed token range, and per-model overrides (`modelOverrides`). |
+| **Summary Prompt Freedom** | Locked internal prompt templates (some profiles delegate summarization to smaller models or inject self-limiting rules against re-reading files or running `git diff`). | 5 built-in scenario presets (including `codex-seamless`) + unlimited custom templates in `~/.gemini/context-relay/prompts/`, editable in the side panel, selectable via `/handoff <template>`, and inherited across `(Part N)` / `(续N)` chains. |
+| **History & Lineage Protection** | Evicts raw tool outputs from active history; repeated compactions cause `summary(summary)` drift until early decisions are lost. | Never mutates raw transcripts. Persists full lineage in `~/.gemini/context-relay/chains.json` and exposes `handoff_timeline`, `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, and `handoff_slice` MCP tools (guarded by `PreToolUse`). |
+| **Prefix Cache & Cost Behavior** | Rewrites earlier prompt history in-place mid-session, invalidating prefix caches (`cache_read_tokens → 0`) and triggering blind re-read loops. | Keeps prefix append-only and cache-stable within each generation; rolls over cleanly at your chosen watermark with exact file/line maps and warm-cache lineage tracking. |
+| **Long-Horizon Relay** | Can stall mid-loop or drift off constraints after repeated inline checkpoints. | Detects crossings mid-task (`PreInvocation`) or at turn end (`Stop`), writes an anchored handoff packet, spawns `<Title> (Part N)` inheriting title/model/project/permissions, and dispatches the continuation prompt immediately. |
 
 ## Key Features
 
 - **Zero External Dependencies**: Pure Node.js ESM (`>=20`, SQLite decoding via built-in `node:sqlite` on Node 22.5+, automatic `transcript.jsonl` fallback on older runtimes). No Python required, no `npm install`.
-- **Clean English / Chinese Isolation & One-Click Switching**:
-  - Repository defaults to pure English (`"language": "en"`), keeping English and Chinese assets completely separated across static host manifests (`locales/en/` vs `locales/zh/`), built-in summary templates (`prompts/` vs `prompts/zh/`), Sidecar locale packs (`sidecars/handoff/locales/{en,zh}.json`), hook messages, MCP compact outputs, and continuation title conventions (`(Part 2)` → `(Part 3)` vs `(续1)` → `(续2)`).
-  - Switch anytime with the top-bar `ZH` / `EN` button in the side panel (automatically updates `~/.gemini/context-relay/config.json` and syncs `plugin.json`, `rules/AGENTS.md`, and `skills/handoff/SKILL.md`), or install directly in Chinese via `node scripts/install.mjs --lang zh`. Cross-language handoffs smoothly convert title numbering between `(Part N)` and `(续N)`.
-- **Decoupled User State, Legacy Migration & Multi-App Support**: User settings (`~/.gemini/context-relay/config.json`), runtime state (`~/.gemini/context-relay/state.json`), chains, digests, custom templates, FTS5 index, and model catalog all live outside the plugin install folder so upgrades never overwrite your data. Existing `~/.gemini/auto-handoff/` data is automatically and non-destructively migrated on first load or install. Session discovery works across `antigravity` (Desktop), `antigravity-cli`, and `antigravity-ide`.
-- **Live Context Monitor & Telemetry/Quota Panel**: Includes a 100-dot 1% usage grid, 14-category breakdown, checkpoint status, context file list, CLI-compatible `Copy as text` report, live handoff watermark bar, lineage pill strip, one-click `/handoff`, and a 2×2 **Telemetry & Quota** card (12-turn prompt cache hit trend with `cache_read / (uncached + cache_creation + cache_read)` formula popover, latest + session-average TPS & TTFT with an estimated 5-minute cache warmth countdown, model quota bar with reset countdown, and public-rate API cost/savings estimate).
-- **Warm Handoff Lineage Metrics**: Continuation handoffs record `seedTokens`, `modelInherited`, and `cacheWarmAtHandoff` in `~/.gemini/context-relay/chains.json`, emit a `cacheWarning` if model inheritance falls back, and display seed-size and warm/cold relay badges in the **Chain History** tab.
-- **Zero-Lag Mid-Task & Turn-End Detection**:
-  - **Live tail-step accounting**: `lib/context-report.mjs` counts newly completed `PLANNER_RESPONSE` and tool outputs written to SQLite after the last `gen_metadata` snapshot so `PreInvocation` detects crossings immediately after heavy tool calls.
-  - **`PreInvocation` + `Stop` dual guard**: Pauses in-progress tool loops mid-task (`PreInvocation`) and catches final-reply crossings (`Stop` on `NO_TOOL_CALL`) before waiting for another user message.
-- **Configurable Dual-Watermark Trigger Zones**: Configure a **Soft Advisory → Hard Takeover** interval (default `80% – 90%` of `request_budget_tokens`) across `% of request_budget_tokens`, `% of native limit_tokens`, fixed token ceilings (`fixedSoftThresholdTokens` – `fixedThresholdTokens`), or per-model overrides (`modelOverrides` supporting both numbers and `{ soft, hard }`). Entering the soft zone nudges the agent once (without interrupting mid-step edits) so it can finish the current milestone and proactively hand off cleanly; crossing the hard threshold or triggering native `compacted=true` immediately enforces takeover via `PreInvocation` + `Stop` (`continue` or `remind_only` mode). Set soft equal to hard to collapse back to single-point triggering.
-- **Multi-Template Prompt Manager & Chain Inheritance**:
-  - Ships with **5 built-in scenario presets**:
-    - `default`: General-purpose structured template (anchored root goal, hard constraints, verbatim last user input, plan checklist, file/line map, dead ends, references, and next step).
-    - `coding-strict`: Software engineering & debugging (repo state, API contracts, verification outputs, dead ends).
-    - `research-writing`: Technical research & long-form writing (research questions, outline progress, verified URLs/sources, open gaps).
-    - `creative-rp`: Creative writing & interactive storytelling (world rules, character states, plot threads/tokens, style constraints).
-    - `codex-seamless`: Ultra-concise Codex-style working memory (~400–1,000 words, anti-re-read anchors, no manual `<!-- EPISODE_DIGEST -->` required) paired with `seamlessMode` for fast invisible continuation while retaining `(Part N)` / `(续N)` titles.
-  - Create, clone, edit, and delete unlimited custom templates persisted in `~/.gemini/context-relay/prompts/`.
-  - **Per-chain inheritance**: Binding a template to a conversation (in the side panel or via `/handoff <template>`) automatically inherits down to `(Part 2)`, `(Part 3)`, ..., unless changed.
-- **Anti-Bloat Transcript Retrieval (`mcp/history-server.mjs` + `PreToolUse` guard + Persistent Chain Registry)**:
-  - Stores multi-generation handoff lineage permanently in `~/.gemini/context-relay/chains.json`.
+- **3 One-Click Scenario Presets in Settings**: Switch workflows instantly at the top of the **Settings** tab without editing JSON:
+  - **Observer Only**: Threshold alerts and telemetry only (`mode: "remind_only"`), never auto-creates continuation sessions.
+  - **Seamless Relay**: Fast, compact continuation (`seamlessMode: true`, `codex-seamless` brief) while preserving `(Part N)` / `(续N)` lineage.
+  - **Structured + Auto-Archive**: Full structured handoff summary, automatic archiving of previous generations (`autoArchivePrevious: true`), and native compaction fallback (`handoffOnCompacted: true`).
+- **Live Context Monitor & Session Telemetry / Quota Card**:
+  - **100-dot 1% usage grid**, 14-category breakdown, checkpoint status, context file list, CLI-compatible `Copy as text`, live handoff watermark bar, lineage pill strip, and one-click `/handoff`.
+  - **2×2 Telemetry & Quota Card**: Session-wide **cumulative Prompt Cache hit rate** (`Σ cache_read / Σ (uncached + cache_write + cache_read) × 100%`) as the headline and totals alongside a 12-turn sparkline, latest + session-average TPS/TTFT with an estimated 5-minute cache warmth countdown, model quota bar with reset timer, and public-rate API cost/savings estimate.
+  - **Warm Handoff Lineage Metrics**: Records `seedTokens`, `modelInherited`, and `cacheWarmAtHandoff` per generation in `chains.json`, warns on model fallback (`cacheWarning`), and displays `~seed` and `Warm relay` badges in **Chain History**.
+- **Zero-Lag Dual-Watermark Detection (`PreInvocation` + `Stop`)**:
+  - `lib/context-report.mjs` counts newly completed `PLANNER_RESPONSE` and tool outputs after the latest `gen_metadata` snapshot for zero-lag tail accounting.
+  - **Soft Advisory → Hard Takeover** (default `80% – 90%`): Entering the soft zone nudges the agent once (without interrupting mid-step edits) to wrap up cleanly; crossing the hard threshold enforces takeover immediately via `PreInvocation` (mid-loop) or `Stop` (final reply). Set soft equal to hard for single-point triggering.
+- **5 Built-in Summary Templates & Chain Inheritance**:
+  - `default` (general anchored handoff), `coding-strict` (repo state, contracts, test outputs, dead ends), `research-writing` (research questions, outline, verified URLs), `creative-rp` (world rules, character states, plot threads), and `codex-seamless` (~400–1,000-word fast brief with anti-re-read anchors).
+  - Create, clone, edit, and delete unlimited custom templates in `~/.gemini/context-relay/prompts/`. Binding a template to a conversation (side panel or `/handoff <template>`) propagates automatically to `(Part 2)`, `(Part 3)`, …
+- **Lossless Cross-Generation Recall (MCP + `PreToolUse` Guard)**:
   - Blocks unbounded full-file reads of `transcript*.jsonl` via `PreToolUse`.
-  - Exposes `handoff_timeline`, `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, and `handoff_slice` MCP tools (plus a visual Chain History tab in the side panel) with standard MCP `instructions` and proactive retrieval rules in `rules/AGENTS.md`.
+  - Exposes `handoff_timeline`, `handoff_list_chain`, `handoff_search_chain`, `handoff_search`, and `handoff_slice` via `mcp/history-server.mjs`, backed by an incremental SQLite FTS5 index (`lib/history-index.mjs`) and visual **Chain History** explorer.
+- **Isolated Subagent Relay (`subagentMode: "codex_relay"`)**: Subagents hand off through flat parent-mediated sibling relays in an isolated subagent sequence (`scripts/subagent-relay.mjs`) without cluttering your main chat list.
+- **Clean English / Chinese Isolation & One-Click Switch**: Separate static manifests (`locales/en/` vs `locales/zh/`), templates (`prompts/` vs `prompts/zh/`), and sidecar locales (`sidecars/handoff/locales/{en,zh}.json`). Toggle anytime with `ZH` / `EN` in the top bar or install with `--lang zh`.
+- **Decoupled State & Automatic Legacy Migration**: All user data lives in `~/.gemini/context-relay/` outside the plugin directory; existing `~/.gemini/auto-handoff/` data migrates non-destructively on first run. Supports `antigravity` (Desktop), `antigravity-cli`, and `antigravity-ide`.
 
 ## Recommended Pairings
 
-- **Antigravity Desktop**: Combine **Context Mode** (stops huge command/file dumps at the source) + **Context Relay** (monitors real token budgets and hands off cleanly before native compaction amnesia).
+- **Antigravity Desktop**: Combine **Context Mode** (stops huge command/file dumps in-session) + **Context Relay** (monitors real token budgets, cache hit rate, and hands off cleanly before native compaction amnesia).
 - **Antigravity CLI (`agy`)**: Can also be paired with **billion-context** (`bili antigravity`) for in-session incremental pruning, using Context Relay as the outer cross-session handoff layer.
 
 ## Installation
 
-### One-Line CLI Install (`agy`)
-
-```bash
-agy plugin install https://github.com/WintAsuka/antigravity-context-relay
-```
-
-### From Source (Recommended for Chinese Mode / Desktop Customization)
+### Primary Verified Method (From Source)
 
 ```bash
 git clone https://github.com/WintAsuka/antigravity-context-relay.git
 cd antigravity-context-relay
 
-# Copy into ~/.gemini/config/plugins/context-relay (default pure English; automatically migrates legacy ~/.gemini/auto-handoff/ data)
+# Install pure English edition into ~/.gemini/config/plugins/context-relay
 node scripts/install.mjs
 
-# Or install with Chinese UI, rules, skills, prompt templates, and (续N) continuation naming
+# Or install Chinese edition (UI, rules, skills, prompt templates, and (续N) naming)
 node scripts/install.mjs --lang zh
 ```
 
+Useful installer flags:
+- `--lang en|zh`: Select initial language (`en` by default).
+- `--link`: Create a Unix symlink instead of copying files (for local development).
+- `--uninstall`: Cleanly remove the installed plugin from `~/.gemini/config/plugins/context-relay` while keeping your `~/.gemini/context-relay/` history and config intact.
+
 > [!NOTE]
-> On Windows, Antigravity Desktop's Go plugin scanner may skip directory junctions created by `--link`. Prefer the default copy installation (`node scripts/install.mjs`) for Desktop use; `--link` is available for Unix symlinks or local debugging.
+> On Windows, Antigravity Desktop's Go plugin scanner may skip directory junctions created by `--link`. Use the default copy install (`node scripts/install.mjs`) for Windows Desktop.
+
+### Alternative CLI Install (`agy`)
+
+```bash
+agy plugin install https://github.com/WintAsuka/antigravity-context-relay
+```
+
+To verify plugin manifests and runtime health offline before or after installation:
+
+```bash
+node scripts/doctor.mjs --strict
+```
 
 Restart Antigravity Desktop, enable **Context Relay** in Customizations, and open **Context Relay** in the right side pane (`AUX_PANE`).
 
 ## Configuration (`~/.gemini/context-relay/config.json`)
 
-User settings are persisted in `~/.gemini/context-relay/config.json` and per-session trigger state in `~/.gemini/context-relay/state.json` (existing `~/.gemini/auto-handoff/` files are automatically migrated non-destructively, and the plugin directory's `config.json` serves only as the initial default template / legacy fallback). All settings can be edited visually in the side panel or directly in `~/.gemini/context-relay/config.json`:
+User settings live in `~/.gemini/context-relay/config.json` and per-session trigger state lives in `~/.gemini/context-relay/state.json`. Edit them visually in the **Settings** tab or directly in JSON:
 
 | Field | Default | Description |
 |---|---|---|
-| `language` | `"en"` | `"en"` (pure English UI/prompts/`(Part N)` titles) or `"zh"` (Chinese UI/prompts/`(续N)` titles) |
+| `language` | `"en"` | `"en"` (`(Part N)` titles) or `"zh"` (`(续N)` titles) |
 | `mode` | `"continue"` | `"continue"` (auto-create continuation chat) or `"remind_only"` (notify only) |
 | `thresholdMode` | `"budget_ratio"` | `"budget_ratio"`, `"limit_ratio"`, or `"fixed"` |
 | `softBudgetRatio` | `0.8` | Soft advisory ratio (`0.1` – `1.0`, `<= budgetRatio`); set equal to `budgetRatio` for single-point triggering |
-| `budgetRatio` | `0.9` | Hard takeover ratio (`0.1` – `1.0`) when using ratio modes |
+| `budgetRatio` | `0.9` | Hard takeover ratio (`0.1` – `1.0`) in ratio modes |
 | `fixedSoftThresholdTokens` | `160000` | Soft advisory token threshold when `thresholdMode` is `"fixed"` |
 | `fixedThresholdTokens` | `200000` | Hard takeover token ceiling when `thresholdMode` is `"fixed"` |
 | `fallbackThresholdTokens` | `200000` | Fallback if neither budget nor limit can be resolved |
 | `minThresholdTokens` | `80000` | Minimum threshold floor for ratio-based budgets |
 | `retriggerDeltaTokens` | `30000` | Cooldown token delta before re-triggering hard takeover in the same session |
-| `handoffOnCompacted` | `true` | Immediately trigger handoff if native compaction (`compacted=true`) is detected |
-| `seamlessMode` | `false` | Codex-style seamless mode: defaults to `codex-seamless` when global template is `default`, uses a compact invisible continuation frame, and keeps `(Part N)` / `(续N)` titles |
-| `autoArchivePrevious` | `false` | Archive the previous conversation via `UpdateConversation` only after creating the continuation session and recording chain links succeed |
-| `subagentMode` | `"codex_relay"` | Subagent context policy: `"codex_relay"` (default flat parent-mediated Codex relay in an isolated subagent sequence, never creating top-level chats), `"skip"` (ignore subagent sessions), or `"standard"` (same as main sessions) |
+| `handoffOnCompacted` | `false` | Trigger immediate handoff fallback if native compaction (`compacted=true`) is detected (disabled by default to avoid hijacking older pre-compacted threads) |
+| `seamlessMode` | `false` | Codex-style seamless mode (`codex-seamless` brief when global template is `default`, minimal UI callouts, keeps `(Part N)` / `(续N)` titles) |
+| `autoArchivePrevious` | `false` | Archive the previous conversation via `UpdateConversation` after continuation creation and chain persistence succeed |
+| `subagentMode` | `"codex_relay"` | `"codex_relay"` (flat parent-mediated sibling relay), `"skip"`, or `"standard"` |
 | `skipSubagents` | `false` | Legacy boolean kept synchronized with `subagentMode === "skip"` |
-| `modelOverrides` | `{}` | Map of model ID/name pattern -> number (hard threshold, soft scaled) or `{ "soft": N, "hard": M }` |
+| `modelOverrides` | `{}` | Map of model ID/name pattern -> number or `{ "soft": N, "hard": M }` |
 
-Environment overrides (backward-compatible with legacy `AUTO_HANDOFF_*` variables):
-- `CONTEXT_RELAY_DISABLE=1` (legacy `AUTO_HANDOFF_DISABLE=1`): Disable Context Relay hook checks cleanly (fails open without triggering handoffs or blocking transcript reads).
-- `CONTEXT_RELAY_SUBAGENT_MODE` (legacy `AUTO_HANDOFF_SUBAGENT_MODE`): Override `subagentMode` (`codex_relay`, `skip`, or `standard`).
-- `CONTEXT_RELAY_DATA_DIR` (legacy `AUTO_HANDOFF_DATA_DIR`): Override the user state directory (defaults to `~/.gemini/context-relay`).
-- `CONTEXT_RELAY_THRESHOLD` (legacy `AUTO_HANDOFF_THRESHOLD`): Force an explicit numeric token threshold (or `"soft-hard"` range like `"120000-150000"`).
-- `CONTEXT_RELAY_SOFT_THRESHOLD` (legacy `AUTO_HANDOFF_SOFT_THRESHOLD`): Optional explicit soft advisory token threshold when `CONTEXT_RELAY_THRESHOLD` is a single number.
-- `CONTEXT_RELAY_DRY_RUN=1` (legacy `AUTO_HANDOFF_DRY_RUN=1`): Evaluate threshold without writing `state.json`.
-- `CONTEXT_RELAY_RECENT_USER_CHARS` (legacy `AUTO_HANDOFF_RECENT_USER_CHARS`): Character budget for verbatim recent user message excerpts in seamless mode.
+Environment overrides (backward-compatible with `AUTO_HANDOFF_*`):
+- `CONTEXT_RELAY_DISABLE=1`: Fail-open disable of Context Relay hook checks and transcript read blocks.
+- `CONTEXT_RELAY_SUBAGENT_MODE`: Override `subagentMode` (`codex_relay`, `skip`, or `standard`).
+- `CONTEXT_RELAY_DATA_DIR`: Override the user state directory (defaults to `~/.gemini/context-relay`).
+- `CONTEXT_RELAY_THRESHOLD` / `CONTEXT_RELAY_SOFT_THRESHOLD`: Force an explicit numeric threshold or `"soft-hard"` range (e.g., `"120000-150000"`).
+- `CONTEXT_RELAY_DRY_RUN=1`: Evaluate threshold without writing `state.json`.
+- `CONTEXT_RELAY_RECENT_USER_CHARS`: Character budget for verbatim recent user excerpts in seamless mode.
+
+## Privacy & Safety
+
+- **100% Local Execution & Zero External Telemetry**: All token decoding, FTS5 indexing, hook evaluation, and UI rendering run locally on your machine. Nothing is uploaded to external servers (the sidecar only queries Antigravity's local `127.0.0.1` Language Server when fetching model catalogs and quota).
+- **Never Modifies Host Global Config**: Installation and language switching only operate within `~/.gemini/config/plugins/context-relay` and `~/.gemini/context-relay/` — never overwriting Antigravity's global `~/.gemini/config/config.json`.
+- **Non-Destructive Transcript Policy**: Raw `transcript.jsonl` / `transcript_full.jsonl` files and Antigravity SQLite `.vscdb` / `.pb` databases are strictly read-only.
+- **Clean Uninstall & Auto-Redacted Diagnostics**: Remove cleanly anytime via `node scripts/install.mjs --uninstall`. When troubleshooting, `node scripts/doctor.mjs` automatically redacts home paths and tokens before output.
+
+## FAQ & Troubleshooting
+
+<details>
+<summary><strong>1. The side panel doesn't appear or stays Idle / Waiting for connection?</strong></summary>
+
+1. Confirm Antigravity was restarted after running `node scripts/install.mjs` and **Context Relay** is enabled in Customizations.
+2. On Windows Desktop, ensure you did **not** install with `--link` (use the copy install `node scripts/install.mjs`).
+3. Open or send at least one message in a conversation so Antigravity writes active conversation state, then run `node scripts/doctor.mjs` to inspect discovered directories and sidecar health.
+</details>
+
+<details>
+<summary><strong>2. I'm on Node 20 — why is live token breakdown or Prompt Cache data missing?</strong></summary>
+
+Antigravity stores live `gen_metadata` and step tables in SQLite. Built-in `node:sqlite` became available in **Node.js 22.5+**. On Node 20, Context Relay automatically falls back to estimating tokens from `transcript.jsonl` so handoffs still work, while fine-grained SQLite telemetry (14-category breakdown, Prompt Cache hit rate, and TTFT/TPS) requires **Node 22.5+** (or Antigravity's bundled runtime).
+</details>
+
+<details>
+<summary><strong>3. Does Context Relay conflict with <code>antigravity-plugin-context-mode</code>?</strong></summary>
+
+No — they are designed to complement each other. **Context Mode** intercepts and compacts oversized tool outputs inside a single session, while **Context Relay** guards `PreToolUse` against unbounded `transcript*.jsonl` full reads and handles cross-session handoff when the overall conversation budget approaches your watermark.
+</details>
+
+<details>
+<summary><strong>4. How do I diagnose an issue or file a bug report quickly?</strong></summary>
+
+Run:
+```bash
+node scripts/doctor.mjs
+```
+(Or `node scripts/doctor.mjs --strict` to verify plugin manifests.) The output is auto-redacted for home directories and sensitive values, ready to paste into the [Bug Report template](.github/ISSUE_TEMPLATE/bug_report.yml).
+</details>
 
 ## Testing & Contributing
 
 ```bash
 node tests/run-tests.mjs
+node scripts/doctor.mjs --strict
 ```
 
 For contributors editing `locales/en/*`, run `npm run sync-locales` to keep root `plugin.json`, `rules/AGENTS.md`, and `skills/handoff/SKILL.md` byte-for-byte identical to `locales/en/*` (or `node scripts/sync-locales.mjs --check` to verify).

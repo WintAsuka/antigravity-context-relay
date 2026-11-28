@@ -136,6 +136,24 @@
 
   <!-- Tab 3: Settings (never wiped by 3s poll) -->
   <div id="tab-settings" class="tab-panel hidden">
+    <div class="field preset-bar">
+      <span class="field-label" data-i18n="settings.presetsLabel">Quick Scenario Presets</span>
+      <div class="preset-grid">
+        <button type="button" class="preset-card" id="cfg-preset-observer" data-preset="observer">
+          <span class="preset-title" data-i18n="settings.presetObserverTitle">Observer Only</span>
+          <span class="preset-desc" data-i18n="settings.presetObserverDesc">Remind at 80–90%, never auto-handoff</span>
+        </button>
+        <button type="button" class="preset-card" id="cfg-preset-seamless" data-preset="seamless">
+          <span class="preset-title" data-i18n="settings.presetSeamlessTitle">Seamless Relay</span>
+          <span class="preset-desc" data-i18n="settings.presetSeamlessDesc">Auto-relay with compact Codex briefs</span>
+        </button>
+        <button type="button" class="preset-card" id="cfg-preset-archive" data-preset="archive">
+          <span class="preset-title" data-i18n="settings.presetArchiveTitle">Structured + Archive</span>
+          <span class="preset-desc" data-i18n="settings.presetArchiveDesc">Full handoff, compacted fallback &amp; auto-archive</span>
+        </button>
+      </div>
+    </div>
+
     <div class="field">
       <label class="field-label" for="cfg-threshold-mode" data-i18n="settings.calcModeLabel">Threshold Calculation Mode</label>
       <select id="cfg-threshold-mode">
@@ -211,7 +229,7 @@
 
     <div class="field">
       <label class="toggle-row">
-        <input type="checkbox" id="cfg-handoff-compacted" checked>
+        <input type="checkbox" id="cfg-handoff-compacted">
         <span data-i18n="settings.compactedToggle">Trigger immediate handoff fallback if native compaction (compacted) occurs</span>
       </label>
     </div>

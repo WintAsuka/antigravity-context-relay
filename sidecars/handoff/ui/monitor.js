@@ -204,22 +204,35 @@
     const trend = Array.isArray(tel?.cache_trend) ? tel.cache_trend.slice(-12) : [];
     const warm = tel?.cache_warm || null;
 
-    const hitPctStr =
-      latest && latest.cache_hit_pct !== null && latest.cache_hit_pct !== undefined
-        ? `${Number(latest.cache_hit_pct).toFixed(1)}%`
-        : '—';
-    const hitCls =
-      latest && latest.cache_hit_pct !== null && latest.cache_hit_pct !== undefined
-        ? latest.cache_hit_pct >= 80
-          ? 'good'
-          : latest.cache_hit_pct >= 40
-            ? 'warn'
-            : 'low'
-        : '';
-    const cacheSub = latest
+    const rawHitPct =
+      totals &&
+      totals.avg_cache_hit_pct !== null &&
+      totals.avg_cache_hit_pct !== undefined &&
+      Number.isFinite(Number(totals.avg_cache_hit_pct))
+        ? Number(totals.avg_cache_hit_pct)
+        : latest &&
+            latest.cache_hit_pct !== null &&
+            latest.cache_hit_pct !== undefined &&
+            Number.isFinite(Number(latest.cache_hit_pct))
+          ? Number(latest.cache_hit_pct)
+          : null;
+    const hitPctStr = rawHitPct !== null ? `${rawHitPct.toFixed(1)}%` : '—';
+    const hitCls = rawHitPct !== null
+      ? rawHitPct >= 80
+        ? 'good'
+        : rawHitPct >= 40
+          ? 'warn'
+          : 'low'
+      : '';
+    const hasTotalsCache =
+      totals &&
+      typeof totals.cache_read_tokens === 'number' &&
+      Number.isFinite(totals.cache_read_tokens);
+    const cacheSrc = hasTotalsCache ? totals : latest;
+    const cacheSub = cacheSrc
       ? t('monitor.telCacheSub', {
-          read: fmtTok(latest.cache_read_tokens),
-          newTok: fmtTok((latest.uncached_input_tokens || 0) + (latest.cache_creation_tokens || 0)),
+          read: fmtTok(cacheSrc.cache_read_tokens),
+          newTok: fmtTok((cacheSrc.uncached_input_tokens || 0) + (cacheSrc.cache_creation_tokens || 0)),
         })
       : t('monitor.telCacheNA');
     const slots = [...Array(Math.max(0, 12 - trend.length)).fill(null), ...trend];

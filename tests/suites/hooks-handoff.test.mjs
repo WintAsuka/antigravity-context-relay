@@ -288,10 +288,20 @@ export async function runHooksAndHandoffSuiteBody() {
     compacted: true,
     app_dir: "antigravity",
   };
-  const evCompacted = evaluateHandoffTrigger({
+  const evCompactedDefault = evaluateHandoffTrigger({
     conversationId: "11111111-1111-1111-1111-111111111111",
     report: fakeReport,
     config: DEFAULT_CONFIG,
+    state: {},
+    envThresholdRaw: "",
+  });
+  assert.equal(DEFAULT_CONFIG.handoffOnCompacted, false);
+  assert.equal(evCompactedDefault.shouldTrigger, false);
+
+  const evCompacted = evaluateHandoffTrigger({
+    conversationId: "11111111-1111-1111-1111-111111111111",
+    report: fakeReport,
+    config: { ...DEFAULT_CONFIG, handoffOnCompacted: true },
     state: {},
     envThresholdRaw: "",
   });

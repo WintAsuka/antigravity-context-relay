@@ -72,6 +72,8 @@ export async function testConfigAndThresholds() {
   assert.equal(DEFAULT_CONFIG.fixedThresholdTokens, 200000);
   assert.equal(DEFAULT_CONFIG.seamlessMode, false);
   assert.equal(DEFAULT_CONFIG.autoArchivePrevious, false);
+  assert.equal(DEFAULT_CONFIG.handoffOnCompacted, false);
+  assert.equal(normalizeConfig({}).handoffOnCompacted, false);
 
   assert.equal(normalizeLanguage(undefined), "en");
   assert.equal(normalizeLanguage(""), "en");
@@ -726,6 +728,53 @@ export async function testContextReportAndFallback() {
       assert.equal(cliSqlRep.error, undefined);
       assert.equal(cliSqlRep.source, "sqlite");
       assert.equal(cliSqlRep.app_dir, "antigravity-cli");
+
+      // Multi-turn SQLite telemetry test: avg_cache_hit_pct differs from latest_turn.cache_hit_pct
+      const multiDbFile = path.join(tailDir, "multi-turn.db");
+      const mdb = new DatabaseSync(multiDbFile);
+      mdb.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)");
+      mdb.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+
+      const makeTurnGen = ({ uncached, cacheCreate, cacheRead, output = 100 }) => {
+        const usage = Buffer.concat([
+          pbInt(2, uncached),
+          pbInt(3, output),
+          pbInt(4, cacheCreate),
+          pbInt(5, cacheRead),
+          pbInt(9, output),
+          pbInt(10, 0),
+        ]);
+        const chatBuf = Buffer.concat([
+          pbBytes(4, usage),
+          pbBytes(11, Buffer.concat([pbInt(1, 0), pbInt(2, 500_000_000)])),
+          pbBytes(12, Buffer.concat([pbInt(1, 1), pbInt(2, 0)])),
+        ]);
+        return Buffer.concat([pbBytes(1, chatBuf), pbBytes(3, pbStr(28, "claude-opus-4-6"))]);
+      };
+      // Turn 0: 0 / 1000 = 0%, Turn 1: 900 / 1000 = 90% => cumulative avg_cache_hit_pct = 900 / 2000 = 45.0%
+      mdb.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(
+        0,
+        makeTurnGen({ uncached: 1000, cacheCreate: 0, cacheRead: 0 })
+      );
+      mdb.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(
+        1,
+        makeTurnGen({ uncached: 100, cacheCreate: 0, cacheRead: 900 })
+      );
+      mdb.prepare("INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)").run(
+        0, 14, 3, stepTs, Buffer.alloc(0)
+      );
+      mdb.close();
+
+      const multiRep = await generateContextReport({ db: multiDbFile, modelCatalogPath: catFile });
+      assert.equal(multiRep.error, undefined);
+      assert.equal(multiRep.telemetry.session_totals.turns, 2);
+      assert.equal(multiRep.telemetry.latest_turn.cache_hit_pct, 90);
+      assert.equal(multiRep.telemetry.session_totals.avg_cache_hit_pct, 45);
+      assert.notEqual(
+        multiRep.telemetry.session_totals.avg_cache_hit_pct,
+        multiRep.telemetry.latest_turn.cache_hit_pct
+      );
+      assert.ok(multiRep.text.includes("Telemetry: Cache 45.0%"));
     } finally {
       fs.rmSync(tailDir, { recursive: true, force: true });
     }

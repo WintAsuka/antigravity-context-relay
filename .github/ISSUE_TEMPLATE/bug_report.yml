@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a bug, hook issue, side panel problem, or unexpected handoff behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue with **Antigravity Context Relay**!
+        Please run `node scripts/doctor.mjs` first — its output is automatically redacted (home paths and secrets removed) and helps us diagnose issues quickly.
+
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: A concise one-line description of what went wrong.
+      placeholder: "e.g. Side panel stays idle on antigravity-cli when Node 20 is used"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Antigravity Client
+      options:
+        - Antigravity Desktop
+        - antigravity-ide
+        - antigravity-cli
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js Version
+      description: Output of `node -v`
+      placeholder: "e.g. v22.14.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: "`node scripts/doctor.mjs` Output"
+      description: Run `node scripts/doctor.mjs` in the plugin/repo directory and paste the output below (paths and tokens are auto-redacted).
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce & Expected vs. Actual Behavior
+      description: Include steps to reproduce, what you expected to happen, and what actually happened.
+      placeholder: |
+        1. Install or configure ...
+        2. Run ...
+        3. Expected: ...
+        4. Actual: ...
+    validations:
+      required: true

@@ -8,6 +8,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
+    "doctor": "node scripts/doctor.mjs",
     "install-plugin": "node scripts/install.mjs",
     "sync-locales": "node scripts/sync-locales.mjs",
     "test": "node tests/run-tests.mjs"

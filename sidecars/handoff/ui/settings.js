@@ -2,6 +2,7 @@
   const AH = window.__AH__;
   const { t, esc, fmtTok, apiJson, setStatus, dom } = AH;
   const {
+    cfgPresetCards,
     cfgModeSelect,
     cfgRatioGroup,
     cfgSoftRatioRange,
@@ -29,6 +30,85 @@
     cfgStatus,
   } = dom;
 
+  const SCENARIO_PRESETS = {
+    observer: {
+      mode: 'remind_only',
+      thresholdMode: 'budget_ratio',
+      softBudgetRatio: 0.80,
+      budgetRatio: 0.90,
+      handoffOnCompacted: false,
+      seamlessMode: false,
+      autoArchivePrevious: false,
+      subagentMode: 'codex_relay',
+    },
+    seamless: {
+      mode: 'continue',
+      thresholdMode: 'budget_ratio',
+      softBudgetRatio: 0.80,
+      budgetRatio: 0.90,
+      handoffOnCompacted: false,
+      seamlessMode: true,
+      autoArchivePrevious: false,
+      subagentMode: 'codex_relay',
+    },
+    archive: {
+      mode: 'continue',
+      thresholdMode: 'budget_ratio',
+      softBudgetRatio: 0.80,
+      budgetRatio: 0.90,
+      handoffOnCompacted: true,
+      seamlessMode: false,
+      autoArchivePrevious: true,
+      subagentMode: 'codex_relay',
+    },
+  };
+
+  function syncPresetActiveState() {
+    if (!Array.isArray(cfgPresetCards) || !cfgPresetCards.length) return;
+    const modeRadio = document.querySelector('input[name="cfg-mode"]:checked');
+    const curMode = modeRadio ? modeRadio.value : 'continue';
+    const curThresholdMode = cfgModeSelect.value;
+    const curSoftPct = clampInt(cfgSoftRatioNum.value, 15, 95, 80);
+    const curHardPct = clampInt(cfgRatioNum.value, 20, 95, 90);
+    const curCompacted = Boolean(cfgHandoffCompacted.checked);
+    const curSeamless = Boolean(cfgSeamlessMode.checked);
+    const curArchive = Boolean(cfgAutoArchivePrev.checked);
+    const curSubagent = cfgSubagentMode ? cfgSubagentMode.value : 'codex_relay';
+
+    cfgPresetCards.forEach((btn) => {
+      const p = SCENARIO_PRESETS[btn.dataset.preset];
+      const matches = Boolean(
+        p &&
+          curMode === p.mode &&
+          curThresholdMode === p.thresholdMode &&
+          curSoftPct === Math.round(p.softBudgetRatio * 100) &&
+          curHardPct === Math.round(p.budgetRatio * 100) &&
+          curCompacted === p.handoffOnCompacted &&
+          curSeamless === p.seamlessMode &&
+          curArchive === p.autoArchivePrevious &&
+          curSubagent === p.subagentMode
+      );
+      btn.classList.toggle('active', matches);
+      btn.setAttribute('aria-pressed', String(matches));
+    });
+  }
+
+  function applyPresetToForm(presetKey) {
+    const p = SCENARIO_PRESETS[presetKey];
+    if (!p) return;
+    cfgModeSelect.value = p.thresholdMode;
+    setRatioPair(Math.round(p.softBudgetRatio * 100), Math.round(p.budgetRatio * 100));
+    const radio = document.querySelector(`input[name="cfg-mode"][value="${p.mode}"]`);
+    if (radio) radio.checked = true;
+    cfgHandoffCompacted.checked = p.handoffOnCompacted;
+    cfgSeamlessMode.checked = p.seamlessMode;
+    cfgAutoArchivePrev.checked = p.autoArchivePrevious;
+    if (cfgSubagentMode) cfgSubagentMode.value = p.subagentMode;
+    syncModeVisibility();
+    syncPresetActiveState();
+    setStatus(cfgStatus, '', t('settings.presetAppliedHint'));
+  }
+
   function clampInt(val, min, max, fallback) {
     const n = Math.round(Number(val));
     if (!Number.isFinite(n)) return fallback;
@@ -41,6 +121,7 @@
     cfgRatioGroup.classList.toggle('hidden', isFixed);
     cfgFixedGroup.classList.toggle('hidden', !isFixed);
     updateSettingsPreview();
+    syncPresetActiveState();
   }
 
   function setRatioPair(softPct, hardPct, anchor = 'hard') {
@@ -61,6 +142,7 @@
       c.classList.toggle('active', Number(c.dataset.soft) === soft && Number(c.dataset.hard) === hard)
     );
     updateSettingsPreview();
+    syncPresetActiveState();
   }
 
   function setFixedPair(softTok, hardTok, anchor = 'hard') {
@@ -219,7 +301,7 @@
     const radio = document.querySelector(`input[name="cfg-mode"][value="${hMode}"]`);
     if (radio) radio.checked = true;
 
-    cfgHandoffCompacted.checked = cfg.handoffOnCompacted !== false;
+    cfgHandoffCompacted.checked = Boolean(cfg.handoffOnCompacted);
     cfgSeamlessMode.checked = Boolean(cfg.seamlessMode);
     cfgAutoArchivePrev.checked = Boolean(cfg.autoArchivePrevious);
     if (cfgSubagentMode) {
@@ -236,7 +318,20 @@
     cfgFallback.value = String(Number(cfg.fallbackThresholdTokens) || 200000);
     cfgOverrides.value = JSON.stringify(cfg.modelOverrides || {}, null, 2);
     syncModeVisibility();
+    syncPresetActiveState();
   }
+
+  if (Array.isArray(cfgPresetCards)) {
+    cfgPresetCards.forEach((btn) =>
+      btn.addEventListener('click', () => applyPresetToForm(btn.dataset.preset))
+    );
+  }
+  document.querySelectorAll('input[name="cfg-mode"]').forEach((r) =>
+    r.addEventListener('change', syncPresetActiveState)
+  );
+  [cfgHandoffCompacted, cfgSeamlessMode, cfgAutoArchivePrev, cfgSubagentMode].forEach((el) => {
+    if (el) el.addEventListener('change', syncPresetActiveState);
+  });
 
   cfgModeSelect.addEventListener('change', syncModeVisibility);
   cfgSoftRatioRange.addEventListener('input', () => setRatioPair(cfgSoftRatioRange.value, cfgRatioNum.value, 'soft'));

@@ -1,0 +1,29 @@
+name: Feature Request
+description: Suggest a new capability, workflow improvement, or template idea
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & Use Case
+      description: What problem are you trying to solve, or what workflow would this improve?
+      placeholder: "e.g. Support per-project template presets or custom retention limits..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working (config option, side panel control, MCP tool, hook, etc.).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional — any workarounds or alternative approaches you have tried or considered.
+    validations:
+      required: false

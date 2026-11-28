@@ -9,9 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Backend telemetry & quota decoding in `lib/context-report.mjs`: added `parseProtoDurationMs`, `parseUsageFromGenMetadata`, `estimateApiCostUsd`, and `collectTelemetryFromGenRows` to extract per-turn and session-wide prompt cache hit rates, cache creation/read/uncached input breakdown, TTFT, streaming TPS, 12-turn cache trend, 5-minute cache warmth TTL tracking, public API-equivalent cost/savings estimates, and `quotaInfo` from `model-catalog.json`, plus a compact `Telemetry:` summary line in CLI/text exports.
-- Live Telemetry & Quota 2×2 card in the Context Monitor side panel (`sidecars/handoff/ui/monitor.js`, `styles.css`, and bilingual `sidecars/handoff/locales/{en,zh}.json`) featuring a 12-bar prompt cache trend strip, an `i` formula popover clarifying the full-input cache hit ratio, latest + session-average TPS/TTFT, an explicitly estimated 5-minute cache warmth countdown badge, model quota remaining bar with reset countdown, and estimated API cost/savings pill.
+- Live Telemetry & Quota 2×2 card in the Context Monitor side panel (`sidecars/handoff/ui/monitor.js`, `styles.css`, and bilingual `sidecars/handoff/locales/{en,zh}.json`) featuring session-wide cumulative prompt cache hit rate (`Σ cache_read / Σ (uncached + cache_write + cache_read) × 100%`) as headline and totals alongside a 12-turn sparkline, an `i` formula popover, latest + session-average TPS/TTFT, an explicitly estimated 5-minute cache warmth countdown badge, model quota remaining bar with reset countdown, and estimated API cost/savings pill.
+- Settings tab 3 one-click scenario presets (`Observer Only`, `Seamless Relay`, and `Structured + Auto-Archive`) in `sidecars/handoff/ui/settings.js` and bilingual UI locale bundles.
 - Sidecar quota sync in `sidecars/handoff/main.mjs`: reduced `CATALOG_TTL_MS` to 60s and persisted `quotaInfo` (`remainingFraction`, `resetTime`) from `GetAvailableModels` into `model-catalog.json`.
 - Phase 2 warm handoff lineage metrics across `scripts/handoff.mjs`, `lib/chains.mjs`, and `sidecars/handoff/ui/history.js`: records `seedTokens`, `modelInherited`, and `cacheWarmAtHandoff` per continuation generation, emits `cacheWarning` on model fallback, and displays `~seed`, `Warm relay`, and `Model fallback · cold` badges in Chain History.
+- Diagnostic CLI tool `scripts/doctor.mjs` (plus `--strict` offline manifest validator aligned with `agy plugin validate --strict`) with automatic path/secret redaction.
+- GitHub Issue templates (`.github/ISSUE_TEMPLATE/config.yml`, `bug_report.yml`, `feature_request.yml`), animated workflow hero GIF (`assets/demo-relay.gif`), social preview banner (`assets/social-preview.png`), and refreshed bilingual README landing pages with Privacy & Safety and FAQ sections.
+
+### Changed
+- Changed default `handoffOnCompacted` to `false` in `config.json` for new installs to prevent abrupt hijacking on older pre-compacted conversations (still available in Settings and via the `Structured + Auto-Archive` preset).
 
 ## [2.1.0] - 2026-11-27
 

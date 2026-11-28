@@ -52,7 +52,9 @@
 
   const params = new URLSearchParams(location.search);
   AH.conversationId = (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
-  AH.doFetch = (window.sidecar && window.sidecar.fetch) || fetch;
+  AH.doFetch = (window.sidecar && typeof window.sidecar.fetch === 'function')
+    ? (...args) => window.sidecar.fetch(...args)
+    : (...args) => window.fetch(...args);
 
   AH.workspace = '';
   AH.report = null;
@@ -153,6 +155,7 @@
     histSliceOutEl: document.getElementById('hist-slice-out'),
 
     // Settings form refs
+    cfgPresetCards: Array.from(document.querySelectorAll('.preset-card[data-preset]')),
     cfgModeSelect: document.getElementById('cfg-threshold-mode'),
     cfgRatioGroup: document.getElementById('cfg-ratio-group'),
     cfgSoftRatioRange: document.getElementById('cfg-soft-ratio-range'),
